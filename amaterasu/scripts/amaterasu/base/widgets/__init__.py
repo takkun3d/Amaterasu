@@ -43,6 +43,7 @@ from amaterasu.base.widgets.image_drop_widget import ImageDropImage
 from amaterasu.base.widgets.index_color_palette import IndexColorPalette
 from amaterasu.base.widgets.list_view_widget import ListWidget
 from amaterasu.base.widgets.node_picker import NodePicker
+from amaterasu.base.widgets.plug_picker import PlugPicker
 from amaterasu.base.widgets.range_slider import RangeSlider
 from amaterasu.base.widgets.tab_widget import TabBarPlus, TabWidget
 from amaterasu.base.widgets.three_double_spin_box import ThreeDoubleSpinBox
@@ -71,6 +72,7 @@ __all__: list[str] = [
     "IndexColorPalette",
     "ListWidget",
     "NodePicker",
+    "PlugPicker",
     "RangeSlider",
     "TabBarPlus",
     "TabWidget",
