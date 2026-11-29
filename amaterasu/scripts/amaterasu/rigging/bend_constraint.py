@@ -102,7 +102,7 @@ class MainWindow(framework.StandardToolWindow[Settings]):
     def apply(self) -> None:
         """Saves the current settings and applies the bend constraint."""
         self.save_settings()
-        main()
+        main(self.tool_settings())
 
 
 # TODO: Consider moving to amaterasu.base (e.g., dcc.rig or dcc.node).
@@ -171,8 +171,13 @@ def option(unique_id: str = "") -> None:
     window.show()
 
 
-def main() -> None:
-    """Applies the bend constraint to the selected nodes using saved settings."""
+def main(settings: Settings | None = None) -> None:
+    """Applies the bend constraint to the selected nodes.
+
+    Args:
+        settings (Settings | None, optional): The tool settings instance.
+            Loads the default settings if None. Defaults to None.
+    """
     nodes: list[str] = cmds.ls(selection=True, type=["transform", "joint"])
     if not nodes or len(nodes) != 2:
         _logger.error(
@@ -181,7 +186,9 @@ def main() -> None:
         )
         return
 
-    settings: Settings = Settings.instance(__name__, True)
+    if settings is None:
+        settings = Settings.instance(__name__, True)
+
     apply(nodes[0], nodes[1], settings.primary_axis.value())
     cmds.select(*nodes)
     _logger.info("Done.")

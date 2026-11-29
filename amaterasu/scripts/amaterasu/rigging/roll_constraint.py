@@ -103,7 +103,7 @@ class MainWindow(framework.StandardToolWindow[Settings]):
     def apply(self) -> None:
         """Saves the current settings and applies the roll constraint."""
         self.save_settings()
-        main()
+        main(self.tool_settings())
 
 
 # TODO: Consider moving to amaterasu.base (e.g., dcc.rig or dcc.node).
@@ -121,13 +121,11 @@ def extract_base_name(node: str) -> str:
 
 
 def apply(source: str, target: str, primary_axis: int = 0) -> None:
-    """Applies a roll constraint using the specified primary axis.
+    """Applies the roll constraint to the selected nodes.
 
     Args:
-        source (str): The source transform node driving the rotation.
-        target (str): The target node to be constrained.
-        primary_axis (int, optional): The primary axis index
-            (0: X, 1: Y, 2: Z). Defaults to 0.
+        settings (Settings | None, optional): The tool settings instance.
+            Loads the default settings if None. Defaults to None.
     """
     dcc.plugin.load(PLUGIN_NAME)
 
@@ -210,7 +208,7 @@ def option(unique_id: str = "") -> None:
     window.show()
 
 
-def main() -> None:
+def main(settings: Settings | None = None) -> None:
     """Applies the roll constraint to the selected nodes using saved settings."""
     nodes: list[str] = cmds.ls(selection=True, type=["transform", "joint"])
     if not nodes or len(nodes) != 2:
@@ -220,7 +218,9 @@ def main() -> None:
         )
         return
 
-    settings: Settings = Settings.instance(__name__, True)
+    if settings is None:
+        settings = Settings.instance(__name__, True)
+
     apply(nodes[0], nodes[1], settings.primary_axis.value())
     cmds.select(*nodes)
     _logger.info("Done.")
