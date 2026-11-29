@@ -29,7 +29,7 @@ from maya import cmds
 from amaterasu.base import dcc, utils
 
 __product__: str = "Speed Meter"
-__version__: str = "1.00"
+__version__: str = "1.01"
 _logger: utils.Logger = utils.get_logger(__product__)
 
 PTS_0: list[tuple[float, float, float]] = [
@@ -248,12 +248,12 @@ def create_speedmeter(obj: str) -> utils.DataResult[list[str]]:
     cmds.setAttr(f"{display_crv}.overrideEnabled", 1)
     cmds.setAttr(f"{display_crv}.overrideColor", 14)
 
-    dcc.attribute.add_separator(display_crv, "System", keyable=True)
+    dcc.attribute.add_separator(display_crv, "System", channelBox=True)
     dcc.attribute.add_float(
         display_crv, "modelScale", 0.01, 100, 1, keyable=True
     )
 
-    dcc.attribute.add_separator(display_crv, "Style", keyable=True)
+    dcc.attribute.add_separator(display_crv, "Style", channelBox=True)
     dcc.attribute.add_float(
         display_crv, "lineWidth", None, None, 2.0, keyable=True
     )
@@ -261,7 +261,7 @@ def create_speedmeter(obj: str) -> utils.DataResult[list[str]]:
         display_crv, "baseColor", COLOR_ENUM_STR, 14, keyable=True
     )
 
-    dcc.attribute.add_separator(display_crv, "Level", keyable=True)
+    dcc.attribute.add_separator(display_crv, "Level", channelBox=True)
     for name, speed_val, col_val in [
         ("Level1", 40, 26),
         ("Level2", 60, 17),
