@@ -44,9 +44,7 @@ def apply(
     viewport guides necessary for the advanced camera rig.
 
     Args:
-        camera_group (str, optional): The name of the top-level group for the rig.
-            Defaults to "camera_grp".
-        camera (str, optional): The name of the camera to create and rig.
+        name (str, optional): The name of the camera to create and rig.
             Defaults to "render_cam".
 
     Returns:
@@ -206,10 +204,10 @@ def apply(
 
     dcc.attribute.add_separator(settings_ctrl, "playback", channelBox=True)
     dcc.attribute.promote_attribute(
-        settings_ctrl, f"{ctrl_grp}.hpb", "hideRigOnPlayblack", True
+        settings_ctrl, f"{ctrl_grp}.hpb", "hideRigOnPlayback", True
     )
     dcc.attribute.promote_attribute(
-        settings_ctrl, f"{setup_grp}.hpb", "hideGuideOnPlayblack"
+        settings_ctrl, f"{setup_grp}.hpb", "hideGuideOnPlayback"
     )
 
     dcc.attribute.add_separator(settings_ctrl, "guide", channelBox=True)
@@ -789,7 +787,7 @@ if({shake_aim}.enableShake == true){{
     locked_dg_nodes.append(film_aspect_div)
 
     horiz_res_gate_ratio_div: str = cmds.createNode(
-        "multiplyDivide", name=f"{base_name}HorizontaResolutionGateRatio_div"
+        "multiplyDivide", name=f"{base_name}HorizontalResolutionGateRatio_div"
     )
     cmds.setAttr(f"{horiz_res_gate_ratio_div}.op", 2)
     cmds.connectAttr(f"{film_aspect_div}.ox", f"{horiz_res_gate_ratio_div}.i1x")
@@ -797,7 +795,7 @@ if({shake_aim}.enableShake == true){{
     locked_dg_nodes.append(horiz_res_gate_ratio_div)
 
     near_fit_res_gate_mul: str = cmds.createNode(
-        "multiplyDivide", name="nearFitResolutionGate_mul"
+        "multiplyDivide", name=f"{base_name}NearFitResolutionGate_mul"
     )
     cmds.connectAttr(f"{near_dist_scale_mul}.o", f"{near_fit_res_gate_mul}.i1")
     cmds.connectAttr(
@@ -1004,7 +1002,7 @@ if({shake_aim}.enableShake == true){{
     dcc.node.hide_history(locked_dg_nodes)
 
     # --------------------------------------------------------------------------
-    # Lock Attributs
+    # Lock Attributes
     all_lock_ctrls: list[str] = [
         camera_grp,
         ctrl_grp,
@@ -1045,6 +1043,10 @@ if({shake_aim}.enableShake == true){{
 
 def main(name: str = "render_cam") -> str:
     """Executes the camera rig creation process.
+
+    Args:
+        name (str, optional): The name of the camera to create and rig.
+            Defaults to "render_cam".
 
     Returns:
         str: The name of the created camera node.
