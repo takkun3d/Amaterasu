@@ -31,7 +31,7 @@ from maya import cmds
 from amaterasu.base import dcc, utils
 
 __product__: str = "Camera Rig"
-__version__: str = "1.40"
+__version__: str = "1.41"
 _logger: utils.Logger = utils.get_logger(__product__)
 
 
@@ -139,7 +139,7 @@ def apply(
     cmds.setAttr(f"{cam_ctrl}.ovc", 27)
     cmds.setAttr(f"{cam_ctrl}.uocol", 1)
     cmds.setAttr(f"{cam_ctrl}.oclr", 1, 0.5, 0, type="float3")
-    dcc.attribute.add_separator(cam_ctrl, "camera", keyable=True)
+    dcc.attribute.add_separator(cam_ctrl, "camera", channelBox=True)
     dcc.attribute.promote_attribute(cam_ctrl, f"{camera_shape}.focalLength")
     dcc.attribute.promote_attribute(cam_ctrl, f"{camera_shape}.postScale")
 
@@ -158,7 +158,7 @@ def apply(
     cmds.setAttr(f"{aim_ctrl}.ovc", 13)
     cmds.setAttr(f"{aim_ctrl}.uocol", 1)
     cmds.setAttr(f"{aim_ctrl}.oclr", 0, 1, 0, type="float3")
-    dcc.attribute.add_separator(aim_ctrl, "aimOption", keyable=True)
+    dcc.attribute.add_separator(aim_ctrl, "aimOption", channelBox=True)
     dcc.attribute.add_enum(
         aim_ctrl, "parent", "Camera:Body:Local:Root:None", 1, keyable=True
     )
@@ -195,7 +195,7 @@ def apply(
     cmds.setAttr(f"{settings_ctrl}.ovc", 9)
     cmds.setAttr(f"{settings_ctrl}.uocol", 1)
     cmds.setAttr(f"{settings_ctrl}.oclr", 1, 0, 1, type="float3")
-    dcc.attribute.add_separator(settings_ctrl, "display", keyable=True)
+    dcc.attribute.add_separator(settings_ctrl, "display", channelBox=True)
     dcc.attribute.add_float(
         settings_ctrl, "rigSize", 0.0001, default_val=1, keyable=True
     )
@@ -204,7 +204,7 @@ def apply(
         settings_ctrl, f"{camera_shape}.dgo", "gateOpacity", 1
     )
 
-    dcc.attribute.add_separator(settings_ctrl, "playback", keyable=True)
+    dcc.attribute.add_separator(settings_ctrl, "playback", channelBox=True)
     dcc.attribute.promote_attribute(
         settings_ctrl, f"{ctrl_grp}.hpb", "hideRigOnPlayblack", True
     )
@@ -212,7 +212,7 @@ def apply(
         settings_ctrl, f"{setup_grp}.hpb", "hideGuideOnPlayblack"
     )
 
-    dcc.attribute.add_separator(settings_ctrl, "guide", keyable=True)
+    dcc.attribute.add_separator(settings_ctrl, "guide", channelBox=True)
     dcc.attribute.promote_attribute(
         settings_ctrl, f"{setup_grp}.v", "allGuide", True
     )
@@ -240,7 +240,7 @@ def apply(
     shake_cam: str = cmds.createNode(
         "transform", name="shakeCamera_C_null", parent=setup_grp
     )
-    dcc.attribute.add_separator(shake_cam, "shake", keyable=True)
+    dcc.attribute.add_separator(shake_cam, "shake", channelBox=True)
     dcc.attribute.promote_attribute(cam_ctrl, f"{shake_cam}.shake")
 
     dcc.attribute.add_boolean(shake_cam, "enableShake", keyable=True)
@@ -251,7 +251,7 @@ def apply(
         dcc.attribute.promote_attribute(cam_ctrl, f"{shake_cam}.enable{a}")
 
     for n in ["A", "B", "C", "D"]:
-        dcc.attribute.add_separator(shake_cam, f"noise{n}", keyable=True)
+        dcc.attribute.add_separator(shake_cam, f"noise{n}", channelBox=True)
         dcc.attribute.add_boolean(shake_cam, f"enableNoise{n}", keyable=True)
         dcc.attribute.add_float(shake_cam, f"seed{n}", keyable=True)
         dcc.attribute.add_float(shake_cam, f"speed{n}", keyable=True)
@@ -325,7 +325,7 @@ if({shake_cam}.enableShake == true){{
     shake_film: str = cmds.createNode(
         "transform", name="shakeFilm_C_null", parent=setup_grp
     )
-    dcc.attribute.add_separator(shake_film, "shake", keyable=True)
+    dcc.attribute.add_separator(shake_film, "shake", channelBox=True)
     dcc.attribute.promote_attribute(film_ctrl, f"{shake_film}.shake")
 
     dcc.attribute.add_boolean(shake_film, "enableShake", keyable=True)
@@ -336,7 +336,7 @@ if({shake_cam}.enableShake == true){{
         dcc.attribute.promote_attribute(film_ctrl, f"{shake_film}.enable{a}")
 
     for n in ["A", "B"]:
-        dcc.attribute.add_separator(shake_film, f"noise{n}", keyable=True)
+        dcc.attribute.add_separator(shake_film, f"noise{n}", channelBox=True)
         dcc.attribute.add_boolean(shake_film, f"enableNoise{n}", keyable=True)
         dcc.attribute.add_float(shake_film, f"seed{n}", keyable=True)
         dcc.attribute.add_float(shake_film, f"speed{n}", keyable=True)
@@ -382,7 +382,7 @@ if({shake_film}.enableShake == true){{
     shake_aim: str = cmds.createNode(
         "transform", name="shakeAimTarget_C_null", parent=setup_grp
     )
-    dcc.attribute.add_separator(shake_aim, "shake", keyable=True)
+    dcc.attribute.add_separator(shake_aim, "shake", channelBox=True)
     dcc.attribute.promote_attribute(aim_ctrl, f"{shake_aim}.shake")
 
     dcc.attribute.add_boolean(shake_aim, "enableShake", keyable=True)
@@ -393,7 +393,7 @@ if({shake_film}.enableShake == true){{
         dcc.attribute.promote_attribute(aim_ctrl, f"{shake_aim}.enable{a}")
 
     for n in ["A", "B"]:
-        dcc.attribute.add_separator(shake_aim, f"noise{n}", keyable=True)
+        dcc.attribute.add_separator(shake_aim, f"noise{n}", channelBox=True)
         dcc.attribute.add_boolean(shake_aim, f"enableNoise{n}", keyable=True)
         dcc.attribute.add_float(shake_aim, f"seed{n}", keyable=True)
         dcc.attribute.add_float(shake_aim, f"speed{n}", keyable=True)
