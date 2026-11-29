@@ -105,8 +105,16 @@ def promote_attribute(
     ctrl_plug: str = f"{ctrl_node}.{ctrl_attr}"
 
     if not cmds.attributeQuery(ctrl_attr, node=ctrl_node, exists=True):
+        is_keyable: bool = bool(cmds.getAttr(target_plug, keyable=True))
+        is_channel_box: bool = bool(cmds.getAttr(target_plug, channelBox=True))
+        if not is_keyable and not is_channel_box:
+            is_keyable = True
+
         attr_type: str = cmds.getAttr(target_plug, type=True)
-        kwargs: dict[str, Any] = {"longName": ctrl_attr, "keyable": True}
+        kwargs: dict[str, Any] = {
+            "longName": ctrl_attr,
+            "keyable": is_keyable,
+        }
 
         if not custom_name:
             kwargs["niceName"] = cmds.attributeQuery(
@@ -142,6 +150,9 @@ def promote_attribute(
             kwargs["attributeType"] = attr_type
 
         cmds.addAttr(ctrl_node, **kwargs)
+        if not is_keyable and is_channel_box:
+            cmds.setAttr(ctrl_plug, channelBox=True)
+
         if default_value is None:
             cmds.setAttr(ctrl_plug, cmds.getAttr(target_plug))
         else:
