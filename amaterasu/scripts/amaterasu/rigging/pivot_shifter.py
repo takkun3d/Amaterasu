@@ -1,373 +1,350 @@
-# ==============================================================================
+# Copyright (c) 2014-2026 takkun (takkun3d). Released under the MIT License.
 #
-# Pivot Shifter
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
 #
-# ==============================================================================
+# The above copyright notice and this permission notice shall be included in all
+# copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+"""Creates a controller with an adjustable pivot to drive target nodes."""
+
 from __future__ import annotations
-from typing import TYPE_CHECKING
-import itertools
-
-try:
-    from PySide2.QtCore import Qt
-    from PySide2.QtWidgets import (
-        QWidget,
-        QCheckBox,
-        QPushButton,
-        QVBoxLayout,
-    )
-
-except ImportError:
-    if not TYPE_CHECKING:
-        from PySide6.QtCore import Qt
-        from PySide6.QtWidgets import (
-            QWidget,
-            QCheckBox,
-            QPushButton,
-            QVBoxLayout,
-        )
 
 from maya import cmds
-from ..lib import logger, parser, widgets
+
+from amaterasu.base import dcc, framework, utils, widgets
+from amaterasu.base.qt import QtCore, QtWidgets
+
 from . import create_controller
-from amaterasu.base import dcc
 
-# ==============================================================================
-#
-# Variables
-#
-# ==============================================================================
-__product__: str = 'Pivot Shifter'
-__version__: str = '1.10'
-__doc__ = 'Creates a controller based on a guide locator to drive the target object with an adjustable pivot.'
-__copyright__ = (
-    'Copyright (c) 2014-2026 takkun (takkun3d). Released under the MIT License.'
-)
-_logger: logger.Logger = logger.get_logger(__product__)
+__product__: str = "Pivot Shifter"
+__version__: str = "1.20"
+_logger: utils.Logger = utils.get_logger(__product__)
 
-PLUGIN_NAME: str = 'quatNodes.mll'
-WORLD_DAG_PATH: str = '|'
+PLUGIN_NAME: str = "quatNodes.mll"
 
 
-# ==============================================================================
-#
-# Classes
-#
-# ==============================================================================
-class Settings(parser.ToolSettings):
-    '''Settings for tool.'''
+class Settings(framework.ToolSettings):
+    """Settings for the Pivot Shifter tool.
 
-    window_geo: parser.Variant[str] = parser.Variant('')
-    is_delete_guide: parser.Variant[bool] = parser.Variant(True)
+    Attributes:
+        window_geo (framework.Variant[str]): The saved window geometry.
+        delete_guide (framework.Variant[bool]): Whether to delete the guide
+            node after building the rig.
+    """
+
+    window_geo: framework.Variant[str] = framework.Variant("")
+    delete_guide: framework.Variant[bool] = framework.Variant(True)
 
 
-class MainWindow(widgets.ToolWidget):
-    '''Tool main window'''
+class MainWindow(framework.ToolWindow[Settings]):
+    """Main window for the Pivot Shifter tool."""
 
     def __init__(
         self,
-        parent: QWidget | None = None,
-        flag: Qt.WindowFlags = Qt.WindowFlags(),
-        unique_id: str = '',
+        parent: QtWidgets.QWidget | None = None,
+        flag: QtCore.Qt.WindowType = QtCore.Qt.WindowType.Window,
+        unique_id: str = "",
     ) -> None:
-        '''Initialize widget.'''
+        """Initializes the main window.
+
+        Args:
+            parent (QtWidgets.QWidget | None, optional): The parent widget.
+                Defaults to None.
+            flag (QtCore.Qt.WindowType, optional): The Qt window flags.
+                Defaults to Window.
+            unique_id (str, optional): A unique identifier for restoring
+                window states. Defaults to "".
+        """
         super().__init__(parent, flag, unique_id)
         self.setWindowTitle(__product__)
         self.resize(400, 200)
 
-        option_widget: QWidget = self.option_widget()
-        main_layout: QVBoxLayout = QVBoxLayout(option_widget)
+        self.__guide: widgets.NodePicker
+        self.__targets: widgets.NodePicker
+
+    def create_ui(self, parent: QtWidgets.QWidget) -> None:
+        """Creates the tool-specific user interface elements.
+
+        Args:
+            parent (QtWidgets.QWidget): The parent widget for UI containment.
+        """
+        main_layout: QtWidgets.QVBoxLayout = QtWidgets.QVBoxLayout(parent)
         main_layout.setContentsMargins(0, 0, 0, 0)
 
-        form_layout: widgets.FormLayout = widgets.FormLayout(self)
+        form_layout: widgets.FormLayout = widgets.FormLayout(parent)
         main_layout.addLayout(form_layout)
 
-        self.__guide: widgets.NodePicker = widgets.NodePicker(1, self)
-        form_layout.addRow(widgets.FormLabel('Guide'), self.__guide)
+        self.__guide = widgets.NodePicker(parent, multi_select=False)
+        form_layout.addRow(widgets.FormLabel("Guide"), self.__guide)
 
-        self.__targets: widgets.NodePicker = widgets.NodePicker(-1, self)
-        form_layout.addRow(widgets.FormLabel('Targets'), self.__targets)
+        self.__targets = widgets.NodePicker(parent, multi_select=True)
+        form_layout.addRow(widgets.FormLabel("Targets"), self.__targets)
 
-        self.__is_delete_guide: QCheckBox = QCheckBox('Delete Guide', self)
-        form_layout.addRow('', self.__is_delete_guide)
+        delete_guide = QtWidgets.QCheckBox("Delete Guide", parent)
+        form_layout.addRow("", delete_guide)
 
-        button: QPushButton = QPushButton('Build', self)
+        button: QtWidgets.QPushButton = QtWidgets.QPushButton("Build", parent)
         button.clicked.connect(self.apply)
         main_layout.addStretch(True)
         main_layout.addWidget(button)
 
-    # override
-    def load_settings(self) -> None:
-        '''Load ui settings from file.[override]'''
-        settings: Settings = Settings.instance(__name__, True)
-        self.restoreGeometry(widgets.to_qt(settings.window_geo.value()))
-        self.__is_delete_guide.setChecked(settings.is_delete_guide.value())
-
-    # override
-    def save_settings(self) -> None:
-        '''Save ui settings to file.[override]'''
-        settings: Settings = Settings.instance(__name__, True)
-        settings.window_geo.set_value(widgets.to_ascii(self.saveGeometry()))
-        settings.is_delete_guide.set_value(self.__is_delete_guide.isChecked())
-        settings.write()
-
-    # override
-    def reset_settings(self) -> None:
-        '''Reset ui settings.[override]'''
-        settings: Settings = Settings.instance(__name__, True)
-        settings.reset()
-        self.load_settings()
-
-    # override
-    def about(self) -> None:
-        '''Show a about dialog.[override]'''
-        widgets.AboutDialog.info(
-            self, __product__, __version__, __copyright__, __doc__
+        settings: Settings = self.tool_settings()
+        settings.window_geo.bind(
+            setter=self.restoreGeometry,
+            getter=self.saveGeometry,
+            encoder=utils.qt_to_ascii,
+            decoder=utils.ascii_to_qt,
+        )
+        settings.delete_guide.bind(
+            setter=delete_guide.setChecked,
+            getter=delete_guide.isChecked,
         )
 
-    @widgets.undo
+    @dcc.undo
     def apply(self) -> None:
-        '''Apply'''
+        """Validates inputs and builds the pivot shifter rig."""
         self.save_settings()
 
-        settings: Settings = Settings.instance(__name__, True)
         guide: str = self.__guide.text()
         if not guide:
-            _logger.error('Guide node is required to create Pivot Shifter rig.')
+            _logger.error(
+                "A guide node is required to build the Pivot Shifter rig."
+            )
             return
 
         targets: list[str] = self.__targets.text_as_list()
         if not targets:
             _logger.error(
-                'Target transform is required to create Pivot Shifter rig.'
+                "At least one target node is required to build the Pivot "
+                "Shifter rig."
             )
             return
 
-        apply(
-            guide,
-            targets,
-            settings.is_delete_guide.value(),
-        )
-        _logger.info('Done.')
+        settings: Settings = self.tool_settings()
+        apply(guide, targets, settings.delete_guide.value())
+        _logger.info("Done.")
 
 
-# ==============================================================================
-#
-# Functions
-#
-# ==============================================================================
+# TODO: Consider moving to amaterasu.base (e.g., dcc.rig or dcc.node).
+def extract_base_name(node: str) -> str:
+    """Extracts the short base name from a DAG path or namespaced node.
+
+    Args:
+        node (str): The full or partial node name.
+
+    Returns:
+        str: The extracted base name prefix.
+    """
+    short_name: str = node.split("|")[-1].split(":")[-1]
+    return short_name.split("_")[0]
+
+
+# TODO: Consider moving to amaterasu.base (e.g., dcc.rig).
+def cancel_joint_orient(prefix: str, target: str, decompose_mtx: str) -> str:
+    """Creates quaternion nodes to cancel out joint orientation.
+
+    Args:
+        prefix (str): The naming prefix for created nodes.
+        target (str): The target joint node name.
+        decompose_mtx (str): The decomposeMatrix node driving the target.
+
+    Returns:
+        str: The output rotate plug name after canceling joint orient.
+    """
+    joint_orient_quat: str = cmds.createNode(
+        "eulerToQuat", name=f"{prefix}_etq"
+    )
+    cmds.connectAttr(
+        f"{target}.jointOrient", f"{joint_orient_quat}.inputRotate"
+    )
+
+    invert_joint_orient_quat: str = cmds.createNode(
+        "quatInvert", name=f"{prefix}_qi"
+    )
+    cmds.connectAttr(
+        f"{joint_orient_quat}.outputQuat",
+        f"{invert_joint_orient_quat}.inputQuat",
+    )
+
+    remove_orient_prod: str = cmds.createNode("quatProd", name=f"{prefix}_qp")
+    cmds.connectAttr(
+        f"{decompose_mtx}.outputQuat",
+        f"{remove_orient_prod}.input1Quat",
+    )
+    cmds.connectAttr(
+        f"{invert_joint_orient_quat}.outputQuat",
+        f"{remove_orient_prod}.input2Quat",
+    )
+
+    joint_orient_euler: str = cmds.createNode(
+        "quatToEuler", name=f"{prefix}_qte"
+    )
+    cmds.connectAttr(
+        f"{remove_orient_prod}.outputQuat",
+        f"{joint_orient_euler}.inputQuat",
+    )
+    cmds.connectAttr(
+        f"{target}.rotateOrder",
+        f"{joint_orient_euler}.inputRotateOrder",
+    )
+    return f"{joint_orient_euler}.outputRotate"
+
+
+# TODO: Consider moving to amaterasu.base (e.g., dcc.rig).
+def connect_mult_matrix(
+    base_name: str,
+    source_plugs: list[str],
+    target_plug: str,
+) -> str:
+    """Creates a multMatrix node and connects the specified matrix plugs.
+
+    Args:
+        base_name (str): The naming prefix for the multMatrix node.
+        source_plugs (list[str]): Ordered list of source matrix plugs.
+        target_plug (str): The destination plug to connect the matrix sum to.
+
+    Returns:
+        str: The name of the created multMatrix node.
+    """
+    mult_matrix: str = cmds.createNode(
+        "multMatrix", name=f"{base_name}_multMtx"
+    )
+    for i, plug in enumerate(source_plugs):
+        cmds.connectAttr(plug, f"{mult_matrix}.matrixIn[{i}]")
+
+    cmds.connectAttr(f"{mult_matrix}.matrixSum", target_plug)
+    return mult_matrix
+
+
 def apply(
     guide: str,
     targets: list[str],
-    is_delete_guide: bool = True,
+    delete_guide: bool = True,
 ) -> None:
-    '''Do it'''
+    """Builds a pivot shifter rig based on a guide node to drive targets.
 
-    if not cmds.pluginInfo(PLUGIN_NAME, query=True, loaded=True):
-        cmds.loadPlugin(PLUGIN_NAME)
+    Args:
+        guide (str): The guide node used to position the controller space.
+        targets (list[str]): Target transform or joint nodes to be driven.
+        delete_guide (bool, optional): Whether to delete the guide node after
+            building the rig. Defaults to True.
+    """
+    dcc.plugin.load(PLUGIN_NAME)
 
-    base_name: str = guide.split('|')[-1].split(':')[-1]
-    base_name = base_name.split('_')[0]
-
-    guide_parent_temp: list[str] = (
+    base_name: str = extract_base_name(guide)
+    guide_parents: list[str] = (
         cmds.listRelatives(guide, parent=True, path=True) or []
     )
-    guide_parent: str = WORLD_DAG_PATH
-    if guide_parent_temp:
-        guide_parent = guide_parent_temp[0]
 
     # Controller Space
-    controller_space: str = cmds.createNode(
-        'transform', name=f'{base_name}Space_null', parent=guide_parent
-    )
+    if guide_parents:
+        controller_space: str = cmds.createNode(
+            "transform",
+            name=f"{base_name}Space_null",
+            parent=guide_parents[0],
+        )
+    else:
+        controller_space = cmds.createNode(
+            "transform", name=f"{base_name}Space_null"
+        )
     cmds.matchTransform(controller_space, guide)
 
     # Controller
     main_ctrl: str = create_controller.Cube().create(
-        '', base_name, 'ctrl', 1.0, None, None, 0, controller_space
+        "", base_name, "ctrl", 1.0, None, None, 0, controller_space
     )
 
     # Pivot
     pivot_ctrl: str = create_controller.Locator().create(
-        '', f'{base_name}Pivot', 'ctrl', 1.5, None, None, 0, main_ctrl
+        "", f"{base_name}Pivot", "ctrl", 1.5, None, None, 0, main_ctrl
     )
-    cmds.connectAttr(f'{pivot_ctrl}.translate', f'{main_ctrl}.rotatePivot')
-    cmds.connectAttr(f'{pivot_ctrl}.translate', f'{main_ctrl}.scalePivot')
-    for attr, axis in itertools.product(['rotate', 'scale'], ['X', 'Y', 'Z']):
-        cmds.setAttr(
-            f'{pivot_ctrl}.{attr}{axis}',
-            lock=True,
-            keyable=False,
-            channelBox=False,
-        )
-    cmds.setAttr(
-        f'{pivot_ctrl}.visibility', lock=True, keyable=False, channelBox=False
-    )
+    cmds.connectAttr(f"{pivot_ctrl}.translate", f"{main_ctrl}.rotatePivot")
+    cmds.connectAttr(f"{pivot_ctrl}.translate", f"{main_ctrl}.scalePivot")
+    dcc.attribute.lock_and_hide([pivot_ctrl], False, True, True, True)
 
     # Setup per target
     target_spaces: list[str] = []
     for target in targets:
-        target_base_name: str = target.split('|')[-1].split(':')[-1]
-        target_base_name = target_base_name.split('_')[0]
+        target_base_name: str = extract_base_name(target)
+        prefix: str = f"{base_name}{target_base_name}"
 
-        # Target Space
         target_space: str = cmds.createNode(
-            'transform',
-            name=f'{base_name}{target_base_name}Space_null',
+            "transform",
+            name=f"{prefix}Space_null",
             parent=target,
         )
-        cmds.setAttr(f'{target_space}.visibility', False)
-        cmds.setAttr(f'{target_space}.hiddenInOutliner', True)
+        cmds.setAttr(f"{target_space}.visibility", False)
+        cmds.setAttr(f"{target_space}.hiddenInOutliner", True)
         target_space = cmds.parent(target_space, main_ctrl)[0]
+        dcc.attribute.lock_and_hide([target_space], True, True, True, True)
 
-        for attr in ['translate', 'rotate', 'scale', 'visibility']:
-            cmds.setAttr(
-                f'{target_space}.{attr}',
-                lock=True,
-                keyable=False,
-                channelBox=False,
-            )
-
-        # Mult Matrix
-        mult_matrix: str = cmds.createNode(
-            'multMatrix', name=f'{base_name}{target_base_name}_multMtx'
-        )
-        cmds.connectAttr(f'{target_space}.matrix', f'{mult_matrix}.matrixIn[0]')
-        cmds.connectAttr(f'{main_ctrl}.matrix', f'{mult_matrix}.matrixIn[1]')
-        cmds.connectAttr(
-            f'{controller_space}.matrix', f'{mult_matrix}.matrixIn[2]'
-        )
-        cmds.connectAttr(
-            f'{controller_space}.parentMatrix[0]',
-            f'{mult_matrix}.matrixIn[3]',
-        )
-        cmds.connectAttr(
-            f'{target}.parentInverseMatrix[0]', f'{mult_matrix}.matrixIn[4]'
-        )
-
-        # Decompose Matrix
         decompose_mtx: str = cmds.createNode(
-            'decomposeMatrix',
-            name=f'{base_name}{target_base_name}_decomposeMtx',
+            "decomposeMatrix",
+            name=f"{prefix}_decomposeMtx",
         )
         cmds.connectAttr(
-            f'{mult_matrix}.matrixSum', f'{decompose_mtx}.inputMatrix'
+            f"{target}.rotateOrder", f"{decompose_mtx}.inputRotateOrder"
         )
 
-        # Cancels out joint orient.
-        if cmds.objectType(target) == 'joint':
-            # Euler to Quat
-            joint_orient_quat: str = cmds.createNode(
-                'eulerToQuat', name=f'{base_name}{target_base_name}_etq'
-            )
-            cmds.connectAttr(
-                f'{target}.jointOrient', f'{joint_orient_quat}.inputRotate'
-            )
+        connect_mult_matrix(
+            prefix,
+            [
+                f"{target_space}.matrix",
+                f"{main_ctrl}.matrix",
+                f"{controller_space}.matrix",
+                f"{controller_space}.parentMatrix[0]",
+                f"{target}.parentInverseMatrix[0]",
+            ],
+            f"{decompose_mtx}.inputMatrix",
+        )
 
-            # Invert
-            invert_joint_orient_quat: str = cmds.createNode(
-                'quatInvert', name=f'{base_name}{target_base_name}_qi'
-            )
-            cmds.connectAttr(
-                f'{joint_orient_quat}.outputQuat',
-                f'{invert_joint_orient_quat}.inputQuat',
-            )
+        rotate_plug: str = f"{decompose_mtx}.outputRotate"
+        if cmds.objectType(target) == "joint":
+            rotate_plug = cancel_joint_orient(prefix, target, decompose_mtx)
 
-            # Remove joint orient
-            remove_orient_prod: str = cmds.createNode(
-                'quatProd', name=f'{base_name}{target_base_name}_qp'
-            )
-            cmds.connectAttr(
-                f'{decompose_mtx}.outputQuat',
-                f'{remove_orient_prod}.input1Quat',
-            )
-            cmds.connectAttr(
-                f'{invert_joint_orient_quat}.outputQuat',
-                f'{remove_orient_prod}.input2Quat',
-            )
-
-            # Quat to Euler
-            joint_orient_euler: str = cmds.createNode(
-                'quatToEuler', name=f'{base_name}{target_base_name}_qte'
-            )
-            cmds.connectAttr(
-                f'{remove_orient_prod}.outputQuat',
-                f'{joint_orient_euler}.inputQuat',
-            )
-            cmds.connectAttr(
-                f'{target}.rotateOrder',
-                f'{joint_orient_euler}.inputRotateOrder',
-            )
-
-            # Target
-            cmds.connectAttr(
-                f'{decompose_mtx}.outputTranslate',
-                f'{target}.translate',
-                force=True,
-            )
-            cmds.connectAttr(
-                f'{joint_orient_euler}.outputRotate',
-                f'{target}.rotate',
-                force=True,
-            )
-            cmds.connectAttr(
-                f'{decompose_mtx}.outputScale',
-                f'{target}.scale',
-                force=True,
-            )
-            cmds.connectAttr(
-                f'{decompose_mtx}.outputShear',
-                f'{target}.shear',
-                force=True,
-            )
-
-        # Transform
-        else:
-            # Target
-            cmds.connectAttr(
-                f'{decompose_mtx}.outputTranslate',
-                f'{target}.translate',
-                force=True,
-            )
-            cmds.connectAttr(
-                f'{decompose_mtx}.outputRotate',
-                f'{target}.rotate',
-                force=True,
-            )
-            cmds.connectAttr(
-                f'{decompose_mtx}.outputScale',
-                f'{target}.scale',
-                force=True,
-            )
-            cmds.connectAttr(
-                f'{decompose_mtx}.outputShear',
-                f'{target}.shear',
-                force=True,
-            )
+        cmds.connectAttr(
+            f"{decompose_mtx}.outputTranslate",
+            f"{target}.translate",
+            force=True,
+        )
+        cmds.connectAttr(rotate_plug, f"{target}.rotate", force=True)
+        cmds.connectAttr(
+            f"{decompose_mtx}.outputScale", f"{target}.scale", force=True
+        )
+        cmds.connectAttr(
+            f"{decompose_mtx}.outputShear", f"{target}.shear", force=True
+        )
         target_spaces.append(target_space)
 
-    # Update Outliner
-    for panel in cmds.getPanel(type='outlinerPanel'):
+    # TODO: Consider moving outliner refresh to amaterasu.base (e.g., dcc.ui).
+    for panel in cmds.getPanel(type="outlinerPanel") or []:
         cmds.outlinerEditor(panel, edit=True, refresh=True)
 
-    # Clean up
-    # history_visibility.main(
-    #     [
-    #         controller_space,
-    #         main_ctrl,
-    #         pivot_ctrl,
-    #         *target_spaces,
-    #         *targets,
-    #     ],
-    #     0,
-    # )
     dcc.node.hide_history(
         [controller_space, main_ctrl, pivot_ctrl, *target_spaces, *targets]
     )
-    if is_delete_guide:
+    if delete_guide:
         cmds.delete(guide)
 
 
-def main(unique_id: str = '') -> None:
-    '''Show window.'''
+def main(unique_id: str = "") -> None:
+    """Initializes and displays the main application window.
+
+    Args:
+        unique_id (str, optional): A unique identifier for restoring
+            window states. Defaults to "".
+    """
     window: MainWindow = MainWindow(unique_id=unique_id)
     window.show()
