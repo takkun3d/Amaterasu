@@ -1,97 +1,130 @@
-# ==============================================================================
+# Copyright (c) 2014-2026 takkun (takkun3d). Released under the MIT License.
 #
-# Bind Pose Editor
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
 #
-# ==============================================================================
+# The above copyright notice and this permission notice shall be included in all
+# copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+"""Manages bind poses by adding, removing, and combining dagPose members."""
+
 from __future__ import annotations
-from typing import TYPE_CHECKING
 
-try:
-    from PySide2.QtCore import Qt, Signal
-    from PySide2.QtWidgets import (
-        QWidget,
-        QVBoxLayout,
-        QHBoxLayout,
-        QLabel,
-        QListWidget,
-        QListWidgetItem,
-    )
-
-except ImportError:
-    if not TYPE_CHECKING:
-        from PySide6.QtCore import Qt, Signal
-        from PySide6.QtWidgets import (
-            QWidget,
-            QVBoxLayout,
-            QHBoxLayout,
-            QLabel,
-            QListWidget,
-            QListWidgetItem,
-        )
 from maya import cmds
-from ..lib import logger, parser, widgets
+
+from amaterasu.base import dcc, framework, utils, widgets
+from amaterasu.base.qt import QtCore, QtWidgets
+
+__product__: str = "Bind Pose Editor"
+__version__: str = "1.10"
+_logger: utils.Logger = utils.get_logger(__product__)
 
 
-# ==============================================================================
-#
-# Variables
-#
-# ==============================================================================
-__product__: str = 'Bind Pose Editor'
-__version__: str = '1.00'
-__doc__ = 'This tool manages bind poses by easily adding, removing, and merging members.'
-__copyright__ = (
-    'Copyright (c) 2014-2026 takkun (takkun3d). Released under the MIT License.'
-)
-_logger: logger.Logger = logger.get_logger(__product__)
+class Settings(framework.ToolSettings):
+    """Settings for the Bind Pose Editor tool.
+
+    Attributes:
+        window_geo (framework.Variant[str]): The saved window geometry.
+    """
+
+    window_geo: framework.Variant[str] = framework.Variant("")
 
 
-# ==============================================================================
-#
-# Classes
-#
-# ==============================================================================
-class Settings(parser.ToolSettings):
-    '''Settings for tool.'''
+# TODO: Consider moving to amaterasu.base (e.g., widgets).
+class NodeListWidget(QtWidgets.QListWidget):
+    """List widget for displaying and renaming Maya scene nodes.
 
-    window_geo: parser.Variant[str] = parser.Variant('')
+    Signals:
+        node_renamed (str, str): Emitted when a node is renamed with
+            (old_name, new_name).
+    """
 
+    node_renamed: QtCore.Signal = QtCore.Signal(str, str)
 
-class NodeListWidget(QListWidget):
-    '''Node List Widget'''
+    def __init__(self, parent: QtWidgets.QWidget | None = None) -> None:
+        """Initializes the node list widget.
 
-    node_renamed = Signal(str, str)  # (old_name, new_name)
-
-    def __init__(self, parent: QWidget | None = None) -> None:
+        Args:
+            parent (QtWidgets.QWidget | None, optional): The parent widget.
+                Defaults to None.
+        """
         super().__init__(parent)
         self.itemChanged.connect(self.on_item_changed)
 
-    def add_node(self, node: str) -> QListWidgetItem:
-        '''Add node'''
-        item: QListWidgetItem = QListWidgetItem(node)
-        item.setFlags(item.flags() | Qt.ItemIsEditable)
-        item.setData(Qt.UserRole, node)
+    def add_node(self, node: str) -> QtWidgets.QListWidgetItem:
+        """Adds a single editable node item to the list.
+
+        Args:
+            node (str): The Maya node name to add.
+
+        Returns:
+            QtWidgets.QListWidgetItem: The created list widget item.
+        """
+        item: QtWidgets.QListWidgetItem = QtWidgets.QListWidgetItem(node)
+        item.setFlags(item.flags() | QtCore.Qt.ItemFlag.ItemIsEditable)
+        item.setData(QtCore.Qt.ItemDataRole.UserRole, node)
         self.addItem(item)
         return item
 
-    def add_nodes(self, nodes: list[str]) -> list[QListWidgetItem]:
-        '''Add nodes'''
-        result: list[QListWidgetItem] = []
-        for node in nodes:
-            result.append(self.add_node(node))
+    def add_nodes(self, nodes: list[str]) -> list[QtWidgets.QListWidgetItem]:
+        """Adds multiple editable node items to the list.
 
-        return result
+        Args:
+            nodes (list[str]): The list of Maya node names to add.
 
-    def revert_text(self, item: QListWidgetItem, text: str) -> None:
-        '''Revert text'''
+        Returns:
+            list[QtWidgets.QListWidgetItem]: The created list widget items.
+        """
+        return [self.add_node(node) for node in nodes]
+
+    def texts(self) -> list[str]:
+        """Returns the text of all items in the list.
+
+        Returns:
+            list[str]: A list of item texts.
+        """
+        return [self.item(i).text() for i in range(self.count())]
+
+    def selected_texts(self) -> list[str]:
+        """Returns the text of currently selected items in the list.
+
+        Returns:
+            list[str]: A list of selected item texts.
+        """
+        return [item.text() for item in self.selectedItems()]
+
+    def revert_text(self, item: QtWidgets.QListWidgetItem, text: str) -> None:
+        """Reverts the item text without triggering itemChanged signals.
+
+        Args:
+            item (QtWidgets.QListWidgetItem): The target list widget item.
+            text (str): The text string to restore.
+        """
         self.blockSignals(True)
-        item.setText(text)
-        self.blockSignals(False)
+        try:
+            item.setText(text)
+        finally:
+            self.blockSignals(False)
 
-    @widgets.undo
-    def on_item_changed(self, item: QListWidgetItem) -> None:
-        '''Item changed'''
-        old_name: str = item.data(Qt.UserRole)
+    @dcc.undo
+    def on_item_changed(self, item: QtWidgets.QListWidgetItem) -> None:
+        """Renames the corresponding Maya node when an item text is edited.
+
+        Args:
+            item (QtWidgets.QListWidgetItem): The modified list widget item.
+        """
+        old_name: str = item.data(QtCore.Qt.ItemDataRole.UserRole)
         new_name: str = item.text()
         if old_name == new_name or not new_name.strip():
             self.revert_text(item, old_name)
@@ -102,129 +135,137 @@ class NodeListWidget(QListWidget):
             return
 
         try:
-            new_name = cmds.rename(old_name, new_name)
+            renamed: str = cmds.rename(old_name, new_name)
             self.blockSignals(True)
-            item.setText(new_name)
-            item.setData(Qt.UserRole, new_name)
-            self.blockSignals(False)
-            self.node_renamed.emit(old_name, new_name)
+            try:
+                item.setText(renamed)
+                item.setData(QtCore.Qt.ItemDataRole.UserRole, renamed)
+            finally:
+                self.blockSignals(False)
+
+            self.node_renamed.emit(old_name, renamed)
 
         except RuntimeError as e:
-            _logger.error('Failed to rename: %s', e)
+            _logger.error("Failed to rename node: %s", e)
             self.revert_text(item, old_name)
 
 
-class DagPoseManager(QWidget):
-    '''Dag Pose Manager'''
+class DagPoseManager(QtWidgets.QWidget):
+    """Widget for managing scene dagPose nodes.
 
-    item_changed: Signal = Signal(str)
+    Signals:
+        pose_selected (str): Emitted when a dagPose item is selected.
+    """
+
+    pose_selected: QtCore.Signal = QtCore.Signal(str)
 
     def __init__(
         self,
-        parent: QWidget | None = None,
-        flag: Qt.WindowFlags = Qt.WindowFlags(),
+        parent: QtWidgets.QWidget | None = None,
+        flag: QtCore.Qt.WindowType = QtCore.Qt.WindowType.Widget,
     ) -> None:
-        '''Initialize widget.'''
+        """Initializes the dagPose manager widget.
+
+        Args:
+            parent (QtWidgets.QWidget | None, optional): The parent widget.
+                Defaults to None.
+            flag (QtCore.Qt.WindowType, optional): The Qt window flags.
+                Defaults to Widget.
+        """
         super().__init__(parent, flag)
 
-        main_layout: QVBoxLayout = QVBoxLayout(self)
+        main_layout: QtWidgets.QVBoxLayout = QtWidgets.QVBoxLayout(self)
         main_layout.setContentsMargins(0, 0, 0, 0)
 
-        header_layout: QHBoxLayout = QHBoxLayout(self)
+        header_layout: QtWidgets.QHBoxLayout = QtWidgets.QHBoxLayout()
         header_layout.setSpacing(0)
         main_layout.addLayout(header_layout)
 
-        label: QLabel = QLabel('Dag Pose', self)
+        label: QtWidgets.QLabel = QtWidgets.QLabel("DAG Pose", self)
         header_layout.addWidget(label)
         header_layout.addStretch(True)
 
         button: widgets.IconButton = widgets.IconButton(self)
-        button.set_icon('a_add.png')
-        button.setToolTip('Create new dag pose')
+        button.set_icon("a_add.png")
+        button.setToolTip("Create new dag pose")
         button.clicked.connect(self.create_dag_pose)
         header_layout.addWidget(button)
 
         button = widgets.IconButton(self)
-        button.set_icon('a_reset.png')
-        button.setToolTip('Reset dag pose')
+        button.set_icon("a_reset.png")
+        button.setToolTip("Reset dag pose")
         button.clicked.connect(self.reset_dag_pose)
         header_layout.addWidget(button)
 
         button = widgets.IconButton(self)
-        button.set_icon('a_human.png')
-        button.setToolTip('Go to bind pose')
+        button.set_icon("a_human.png")
+        button.setToolTip("Go to bind pose")
         button.clicked.connect(self.go_to_bind_pose)
         header_layout.addWidget(button)
 
         button = widgets.IconButton(self)
-        button.set_icon('a_group_human.png')
-        button.setToolTip('Combine dag pose')
+        button.set_icon("a_group_human.png")
+        button.setToolTip("Combine dag pose")
         button.clicked.connect(self.combine_dag_pose)
         header_layout.addWidget(button)
 
         button = widgets.IconButton(self)
-        button.set_icon('a_trash.png')
-        button.setToolTip('Delete dag pose')
-        button.clicked.connect(self.delete_pose)
+        button.set_icon("a_trash.png")
+        button.setToolTip("Delete dag pose")
+        button.clicked.connect(self.delete_dag_pose)
         header_layout.addWidget(button)
 
         button = widgets.IconButton(self)
-        button.set_icon('a_update.png')
-        button.setToolTip('Update UI')
+        button.set_icon("a_update.png")
+        button.setToolTip("Update UI")
         button.clicked.connect(self.update_ui)
         header_layout.addWidget(button)
 
         self.__list: NodeListWidget = NodeListWidget(self)
-        self.__list.setSelectionMode(QListWidget.ExtendedSelection)
+        self.__list.setSelectionMode(
+            QtWidgets.QAbstractItemView.SelectionMode.ExtendedSelection
+        )
         self.__list.setAlternatingRowColors(True)
         self.__list.itemSelectionChanged.connect(self.selection_changed)
         self.__list.node_renamed.connect(lambda *args: self.selection_changed())
         main_layout.addWidget(self.__list)
+
         self.update_ui()
 
     def update_ui(self) -> None:
-        '''Update UI'''
+        """Refreshes the list with all dagPose nodes in the scene."""
         self.__list.clear()
-        self.__list.add_nodes(cmds.ls(type='dagPose'))
+        self.__list.add_nodes(cmds.ls(type="dagPose") or [])
 
-    def texts(self) -> list[str]:
-        '''Return texts from list'''
-        return [self.__list.item(i).text() for i in range(self.__list.count())]
-
-    def selected_texts(self) -> list[str]:
-        '''Return selected items'''
-        return [item.text() for item in self.__list.selectedItems()]
-
-    @widgets.undo
+    @dcc.undo
     def selection_changed(self) -> None:
-        '''Selection changed'''
-        selection: list[str] = self.selected_texts()
+        """Selects the first chosen dagPose node and emits pose_selected."""
+        selection: list[str] = self.__list.selected_texts()
         if selection:
-            cmds.select(selection[0])
-            self.item_changed.emit(selection[0])
-
+            cmds.select(selection[0], replace=True)
+            self.pose_selected.emit(selection[0])
         else:
-            self.item_changed.emit('')
+            self.pose_selected.emit("")
 
-    @widgets.undo
+    @dcc.undo
     def create_dag_pose(self) -> None:
-        '''Create New DagPose'''
-        selection: list[str] = cmds.ls(selection=True, type='transform')
+        """Creates a new dagPose node from the selected transforms."""
+        selection: list[str] = cmds.ls(selection=True, type="transform") or []
         if not selection:
-            _logger.error('Select transforms to create bind pose.')
+            _logger.error("Select transform nodes to create a bind pose.")
             return
 
-        dag_pose: str = cmds.dagPose(selection, save=True, selection=False)  # type: ignore
+        dag_pose: str = cmds.dagPose(selection, save=True, selection=True)  # type: ignore
 
         self.__list.clearSelection()
-        item: QListWidgetItem = self.__list.add_node(dag_pose)
+        item: QtWidgets.QListWidgetItem = self.__list.add_node(dag_pose)
         item.setSelected(True)
         self.__list.scrollToItem(item)
 
-    @widgets.undo
+    @dcc.undo
     def reset_dag_pose(self) -> None:
-        '''Reset DagPose'''
-        dag_poses: list[str] = self.selected_texts()
+        """Resets the selected dagPose nodes to the current pose."""
+        dag_poses: list[str] = self.__list.selected_texts()
         if not dag_poses:
             return
 
@@ -233,98 +274,112 @@ class DagPoseManager(QWidget):
             if members:
                 cmds.dagPose(*members, name=dag_pose, reset=True)
 
-    @widgets.undo
+    @dcc.undo
     def go_to_bind_pose(self) -> None:
-        '''Go to bind pose'''
-        dag_poses: list[str] = self.selected_texts()
+        """Restores the scene transforms to the selected bind poses."""
+        dag_poses: list[str] = self.__list.selected_texts()
         if not dag_poses:
             return
 
         for dag_pose in dag_poses:
             cmds.dagPose(dag_pose, restore=True)
 
-    @widgets.undo
+    @dcc.undo
     def combine_dag_pose(self) -> None:
-        '''Combine DagPose'''
-        dag_poses: list[str] = self.selected_texts()
-        if not dag_poses or len(dag_poses) == 1:
-            _logger.error('Select two more items to combine from list.')
+        """Combines multiple selected dagPose nodes into a single node."""
+        dag_poses: list[str] = self.__list.selected_texts()
+        if len(dag_poses) < 2:
+            _logger.error("Select two or more items from the list to combine.")
             return
 
         dag_pose: str = combine_bind_pose(dag_poses[0], dag_poses[1:])
 
-        items: list[QListWidgetItem] = self.__list.selectedItems()
+        items: list[QtWidgets.QListWidgetItem] = self.__list.selectedItems()
         self.__list.clearSelection()
         for item in items:
             self.__list.takeItem(self.__list.row(item))
 
-        item: QListWidgetItem = self.__list.add_node(dag_pose)
+        item: QtWidgets.QListWidgetItem = self.__list.add_node(dag_pose)
         item.setSelected(True)
 
-    @widgets.undo
-    def delete_pose(self) -> None:
-        '''Delete DagPose'''
-        dag_poses: list[str] = self.selected_texts()
+    @dcc.undo
+    def delete_dag_pose(self) -> None:
+        """Deletes the selected dagPose nodes from the scene and list."""
+        dag_poses: list[str] = self.__list.selected_texts()
         if not dag_poses:
             return
 
         cmds.delete(*dag_poses)
 
-        items: list[QListWidgetItem] = self.__list.selectedItems()
+        items: list[QtWidgets.QListWidgetItem] = self.__list.selectedItems()
         self.__list.clearSelection()
         for item in items:
             self.__list.takeItem(self.__list.row(item))
 
 
-class DagPoseMemberManager(QWidget):
-    '''Dag Pose Member Manager'''
+class DagPoseMemberManager(QtWidgets.QWidget):
+    """Widget for managing member nodes of a specific dagPose."""
 
     def __init__(
         self,
-        parent: QWidget | None = None,
-        flag: Qt.WindowFlags = Qt.WindowFlags(),
+        parent: QtWidgets.QWidget | None = None,
+        flag: QtCore.Qt.WindowType = QtCore.Qt.WindowType.Widget,
     ) -> None:
-        '''Initialize widget.'''
-        super().__init__(parent, flag)
-        self.__current_pose: str = ''
+        """Initializes the dagPose member manager widget.
 
-        main_layout: QVBoxLayout = QVBoxLayout(self)
+        Args:
+            parent (QtWidgets.QWidget | None, optional): The parent widget.
+                Defaults to None.
+            flag (QtCore.Qt.WindowType, optional): The Qt window flags.
+                Defaults to Widget.
+        """
+        super().__init__(parent, flag)
+        self.__current_pose: str = ""
+
+        main_layout: QtWidgets.QVBoxLayout = QtWidgets.QVBoxLayout(self)
         main_layout.setContentsMargins(0, 0, 0, 0)
 
-        header_layout: QHBoxLayout = QHBoxLayout(self)
+        header_layout: QtWidgets.QHBoxLayout = QtWidgets.QHBoxLayout()
         header_layout.setSpacing(0)
         main_layout.addLayout(header_layout)
 
-        label: QLabel = QLabel('Members', self)
+        label: QtWidgets.QLabel = QtWidgets.QLabel("Members", self)
         header_layout.addWidget(label)
         header_layout.addStretch(True)
 
         button: widgets.IconButton = widgets.IconButton(self)
-        button.set_icon('a_add.png')
-        button.setToolTip('Add members')
+        button.set_icon("a_add.png")
+        button.setToolTip("Add members")
         button.clicked.connect(self.add_member)
         header_layout.addWidget(button)
 
         button = widgets.IconButton(self)
-        button.set_icon('a_remove.png')
-        button.setToolTip('Remove members')
+        button.set_icon("a_remove.png")
+        button.setToolTip("Remove members")
         button.clicked.connect(self.remove_member)
         header_layout.addWidget(button)
 
         button = widgets.IconButton(self)
-        button.set_icon('a_human.png')
-        button.setToolTip('Go to bind pose')
+        button.set_icon("a_human.png")
+        button.setToolTip("Go to bind pose")
         button.clicked.connect(self.go_to_bind_pose)
         header_layout.addWidget(button)
 
         self.__list: NodeListWidget = NodeListWidget(self)
-        self.__list.setSelectionMode(QListWidget.ExtendedSelection)
+        self.__list.setSelectionMode(
+            QtWidgets.QAbstractItemView.SelectionMode.ExtendedSelection
+        )
         self.__list.setAlternatingRowColors(True)
         self.__list.itemSelectionChanged.connect(self.selection_changed)
         main_layout.addWidget(self.__list)
 
-    def update_ui(self, bind_pose: str = '') -> None:
-        '''Update UI'''
+    def update_ui(self, bind_pose: str = "") -> None:
+        """Updates the member list for the specified dagPose node.
+
+        Args:
+            bind_pose (str, optional): The target dagPose node name.
+                Defaults to "".
+        """
         self.__list.clear()
         self.__current_pose = bind_pose
         if not bind_pose:
@@ -332,142 +387,152 @@ class DagPoseMemberManager(QWidget):
 
         self.__list.add_nodes(get_members(bind_pose))
 
-    def texts(self) -> list[str]:
-        '''Return texts from list'''
-        return [self.__list.item(i).text() for i in range(self.__list.count())]
-
-    def selected_texts(self) -> list[str]:
-        '''Return selected items'''
-        return [item.text() for item in self.__list.selectedItems()]
-
-    @widgets.undo
+    @dcc.undo
     def selection_changed(self) -> None:
-        '''Selection changed'''
-        cmds.select(*self.selected_texts())
+        """Selects the Maya scene nodes matching the selected list items."""
+        selection: list[str] = self.__list.selected_texts()
+        if selection:
+            cmds.select(*selection, replace=True)
+        else:
+            cmds.select(clear=True)
 
-    @widgets.undo
+    @dcc.undo
     def add_member(self) -> None:
-        '''Add member from selected nodes.'''
+        """Adds selected transform nodes to the current dagPose."""
         if not self.__current_pose:
             return
 
-        selects: list[str] = cmds.ls(selection=True, type='transform')
-        if not selects:
-            _logger.error('Please select to add member to bind pose.')
+        selection: list[str] = cmds.ls(selection=True, type="transform") or []
+        if not selection:
+            _logger.error("Select transform nodes to add to the bind pose.")
             return
 
-        existing_members: list[str] = self.texts()
-        selects = list(set(selects) - set(existing_members))
-        if not selects:
+        existing_members: set[str] = set(self.__list.texts())
+        new_members: list[str] = [
+            node for node in selection if node not in existing_members
+        ]
+        if not new_members:
             return
 
         cmds.dagPose(
-            *selects, name=self.__current_pose, addToPose=True, selection=True
+            *new_members,
+            name=self.__current_pose,
+            addToPose=True,
+            selection=True,
         )
-        self.__list.add_nodes(selects)
+        self.__list.add_nodes(new_members)
 
-    @widgets.undo
+    @dcc.undo
     def remove_member(self) -> None:
-        '''Remove member from selected item in list.'''
-        selected_items: list[QListWidgetItem] = self.__list.selectedItems()
+        """Removes selected items from the current dagPose."""
+        selected_items: list[QtWidgets.QListWidgetItem] = (
+            self.__list.selectedItems()
+        )
         if not self.__current_pose or not selected_items:
             return
 
-        members: list[str] = self.selected_texts()
+        members: list[str] = self.__list.selected_texts()
         cmds.dagPose(
             *members, name=self.__current_pose, remove=True, selection=True
         )
 
-        current_members: list[str] = get_members(self.__current_pose)
+        current_members: set[str] = set(get_members(self.__current_pose))
         self.__list.clearSelection()
         for item in selected_items:
             if item.text() in current_members:
-                _logger.warning('Can not remove member: %s', item.text())
+                _logger.warning("Cannot remove member: %s", item.text())
                 continue
 
             self.__list.takeItem(self.__list.row(item))
 
-    @widgets.undo
+    @dcc.undo
     def go_to_bind_pose(self) -> None:
-        '''Go to bind pose'''
+        """Restores the selected member nodes to their bind pose."""
         if not self.__current_pose:
             return
 
-        go_to_bind_pose(self.__current_pose, self.selected_texts())
+        go_to_bind_pose(self.__current_pose, self.__list.selected_texts())
 
 
-class MainWindow(widgets.ToolWidget):
-    '''Tool main window'''
+class MainWindow(framework.ToolWindow[Settings]):
+    """Main window for the Bind Pose Editor tool."""
 
     def __init__(
         self,
-        parent: QWidget | None = None,
-        flag: Qt.WindowFlags = Qt.WindowFlags(),
-        unique_id: str = '',
+        parent: QtWidgets.QWidget | None = None,
+        flag: QtCore.Qt.WindowType = QtCore.Qt.WindowType.Window,
+        unique_id: str = "",
     ) -> None:
-        '''Initialize widget.'''
+        """Initializes the main window.
+
+        Args:
+            parent (QtWidgets.QWidget | None, optional): The parent widget.
+                Defaults to None.
+            flag (QtCore.Qt.WindowType, optional): The Qt window flags.
+                Defaults to Window.
+            unique_id (str, optional): A unique identifier for restoring
+                window states. Defaults to "".
+        """
         super().__init__(parent, flag, unique_id)
         self.setWindowTitle(__product__)
-        self.resize(400, 200)
+        self.resize(500, 400)
 
-        main_layout: QHBoxLayout = QHBoxLayout(self.option_widget())
+    def create_ui(self, parent: QtWidgets.QWidget) -> None:
+        """Creates the tool-specific user interface elements.
+
+        Args:
+            parent (QtWidgets.QWidget): The parent widget for UI containment.
+        """
+        main_layout: QtWidgets.QHBoxLayout = QtWidgets.QHBoxLayout(parent)
         main_layout.setContentsMargins(0, 0, 0, 0)
 
-        self.__dag_pose_mgr: DagPoseManager = DagPoseManager(self)
-        main_layout.addWidget(self.__dag_pose_mgr)
+        dag_pose_mgr: DagPoseManager = DagPoseManager(parent)
+        main_layout.addWidget(dag_pose_mgr)
 
-        self.__members_mgr: DagPoseMemberManager = DagPoseMemberManager(self)
-        main_layout.addWidget(self.__members_mgr)
+        members_mgr: DagPoseMemberManager = DagPoseMemberManager(parent)
+        main_layout.addWidget(members_mgr)
 
-        self.__dag_pose_mgr.item_changed.connect(self.__members_mgr.update_ui)
+        dag_pose_mgr.pose_selected.connect(members_mgr.update_ui)
 
-    # override
-    def load_settings(self) -> None:
-        '''Load ui settings from file.[override]'''
-        settings: Settings = Settings.instance(__name__, True)
-        self.restoreGeometry(widgets.to_qt(settings.window_geo.value()))
-
-    # override
-    def save_settings(self) -> None:
-        '''Save ui settings to file.[override]'''
-        settings: Settings = Settings.instance(__name__, True)
-        settings.window_geo.set_value(widgets.to_ascii(self.saveGeometry()))
-        settings.write()
-
-    # override
-    def reset_settings(self) -> None:
-        '''Reset ui settings.[override]'''
-        settings: Settings = Settings.instance(__name__, True)
-        settings.reset()
-        self.load_settings()
-
-    # override
-    def about(self) -> None:
-        '''Show a about dialog.[override]'''
-        widgets.AboutDialog.info(
-            self, __product__, __version__, __copyright__, __doc__
+        settings: Settings = self.tool_settings()
+        settings.window_geo.bind(
+            setter=self.restoreGeometry,
+            getter=self.saveGeometry,
+            encoder=utils.qt_to_ascii,
+            decoder=utils.ascii_to_qt,
         )
 
 
-# ==============================================================================
-#
-# Functions
-#
-# ==============================================================================
+# TODO: Consider moving to amaterasu.base (e.g., dcc.rig).
 def get_members(bind_pose: str) -> list[str]:
-    '''Returns members from dagPose.'''
+    """Returns member transform nodes belonging to the given dagPose.
+
+    Args:
+        bind_pose (str): The target dagPose node name.
+
+    Returns:
+        list[str]: A list of member node names.
+    """
     return cmds.dagPose(bind_pose, query=True, members=True) or []  # type: ignore
 
 
+# TODO: Consider moving to amaterasu.base (e.g., dcc.rig).
 def go_to_bind_pose(bind_pose: str, targets: list[str] | None = None) -> None:
-    '''Go to bind pose'''
-    if targets is None:
-        targets = []
+    """Restores specified target members to their bind pose transforms.
 
+    Args:
+        bind_pose (str): The target dagPose node name.
+        targets (list[str] | None, optional): Specific member nodes to
+            restore. If empty or None, no members are changed. Defaults to None.
+    """
+    if not targets:
+        return
+
+    target_set: set[str] = set(targets)
     members: list[str] = get_members(bind_pose)
     matrix_dict: dict[str, list[float]] = {}
     for member in members:
-        if member in targets:
+        if member in target_set:
             continue
 
         matrix_dict[member] = cmds.xform(
@@ -479,19 +544,27 @@ def go_to_bind_pose(bind_pose: str, targets: list[str] | None = None) -> None:
 
     cmds.dagPose(bind_pose, restore=True)
 
-    # Restore old position
     for member, matrix in matrix_dict.items():
         cmds.xform(member, matrix=matrix, objectSpace=True)  # type: ignore
 
 
+# TODO: Consider moving to amaterasu.base (e.g., dcc.rig).
 def combine_bind_pose(base_bind_pose: str, source_bind_poses: list[str]) -> str:
-    '''Combine bind pose'''
+    """Merges multiple dagPose nodes into a single unified bind pose.
+
+    Args:
+        base_bind_pose (str): The primary dagPose node name to keep.
+        source_bind_poses (list[str]): Additional dagPose nodes to merge.
+
+    Returns:
+        str: The name of the newly created combined dagPose node.
+    """
     members: set[str] = set(get_members(base_bind_pose))
     cmds.dagPose(base_bind_pose, restore=True)
     cmds.delete(base_bind_pose)
 
     for source_bind_pose in source_bind_poses:
-        members = members | set(get_members(source_bind_pose))
+        members |= set(get_members(source_bind_pose))
         cmds.dagPose(source_bind_pose, restore=True)
         cmds.delete(source_bind_pose)
 
@@ -501,10 +574,15 @@ def combine_bind_pose(base_bind_pose: str, source_bind_poses: list[str]) -> str:
         save=True,
         selection=True,
         bindPose=True,
-    )  # type:ignore
+    )  # type: ignore
 
 
-def main(unique_id: str = '') -> None:
-    '''Show window.'''
+def main(unique_id: str = "") -> None:
+    """Initializes and displays the main application window.
+
+    Args:
+        unique_id (str, optional): A unique identifier for restoring
+            window states. Defaults to "".
+    """
     window: MainWindow = MainWindow(unique_id=unique_id)
     window.show()

@@ -20,9 +20,12 @@
 """Provides utilities for managing Maya scene files."""
 
 from __future__ import annotations
+
 from typing import Any
+
 from maya import cmds, mel
 from maya.api import OpenMaya
+
 from amaterasu.base import utils
 
 
@@ -238,7 +241,7 @@ def find_duplicate_name_nodes() -> list[str]:
         if not dag_fn.isInstanced():
             path: OpenMaya.MDagPath = dag_fn.getPath()
             node_name: str = path.partialPathName()
-            if len(node_name.split('|')) >= 2:
+            if len(node_name.split("|")) >= 2:
                 result.append(node_name)
 
         iter_dag.next()
@@ -280,3 +283,12 @@ def find_instance_nodes() -> list[str]:
         dag_iter.next()
 
     return result
+
+
+def get_fps() -> float:
+    """Returns the current Maya scene frame rate in frames per second.
+
+    Returns:
+        float: The current scene frames per second value.
+    """
+    return float(mel.eval("currentTimeUnitToFPS"))
