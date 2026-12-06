@@ -17,28 +17,141 @@
 # LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 # OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 # SOFTWARE.
-"""Creates a follicle-based geometry constraint rig."""
+"""Constrains nodes to geometry using follicles and matrix calculations."""
 
 from __future__ import annotations
 
 from enum import IntEnum
 
 from maya import cmds
+from maya.api import OpenMaya
 
-from amaterasu.base import dcc, utils
+from amaterasu.base import dcc, framework, utils, widgets
+from amaterasu.base.qt import QtCore, QtWidgets
 
 __product__: str = "Geometry Constraint"
 __version__: str = "1.20"
 _logger: utils.Logger = utils.get_logger(__product__)
 
+PLUGIN_NAME: str = "quatNodes.mll"
 SUPPORTED_SHAPE_TYPES: tuple[str, ...] = ("mesh", "nurbsSurface")
 
 
 class ConstraintMode(IntEnum):
     """Constraint types supported by the geometry constraint rig."""
 
-    PARENT = 1
-    POINT = 2
+    PARENT = 0
+    POINT = 1
+
+
+class Settings(framework.ToolSettings):
+    """Settings for the Geometry Constraint tool.
+
+    Attributes:
+        window_geo (framework.Variant[str]): The saved window geometry.
+        mode (framework.Variant[int]): The constraint mode
+            (0: Parent, 1: Point).
+    """
+
+    window_geo: framework.Variant[str] = framework.Variant("")
+    mode: framework.Variant[int] = framework.Variant(0)  # 0:Parent 1:Point
+
+
+class MainWindow(framework.ToolWindow[Settings]):
+    """Main window for the Geometry Constraint tool."""
+
+    def __init__(
+        self,
+        parent: QtWidgets.QWidget | None = None,
+        flag: QtCore.Qt.WindowType = QtCore.Qt.WindowType.Window,
+        unique_id: str = "",
+    ) -> None:
+        """Initializes the main window.
+
+        Args:
+            parent (QtWidgets.QWidget | None, optional): The parent widget.
+                Defaults to None.
+            flag (QtCore.Qt.WindowType, optional): The Qt window flags.
+                Defaults to Window.
+            unique_id (str, optional): A unique identifier for restoring
+                window states. Defaults to "".
+        """
+        super().__init__(parent, flag, unique_id)
+        self.setWindowTitle(__product__)
+        self.resize(400, 160)
+
+        self.__geometry: widgets.NodePicker
+        self.__markers: widgets.NodePicker
+
+    def create_ui(self, parent: QtWidgets.QWidget) -> None:
+        """Creates the tool-specific user interface elements.
+
+        Args:
+            parent (QtWidgets.QWidget): The parent widget for UI containment.
+        """
+        main_layout: QtWidgets.QVBoxLayout = QtWidgets.QVBoxLayout(parent)
+        main_layout.setContentsMargins(0, 0, 0, 0)
+
+        form_layout: widgets.FormLayout = widgets.FormLayout(parent)
+        main_layout.addLayout(form_layout)
+
+        mode: QtWidgets.QComboBox = QtWidgets.QComboBox(parent)
+        mode.addItem("Parent")
+        mode.addItem("Point")
+        form_layout.addRow(widgets.FormLabel("Mode"), mode)
+
+        form_layout.addRow(widgets.HorizontalLine(parent))
+
+        self.__geometry = widgets.NodePicker(parent, multi_select=False)
+        self.__geometry.set_placeholder_text("Select a mesh or NURBS surface.")
+        form_layout.addRow(widgets.FormLabel("Geometry"), self.__geometry)
+
+        self.__markers = widgets.NodePicker(parent, multi_select=True)
+        self.__markers.set_placeholder_text(
+            "Select transform nodes to constrain."
+        )
+        form_layout.addRow(widgets.FormLabel("Markers"), self.__markers)
+
+        main_layout.addStretch(True)
+
+        button: QtWidgets.QPushButton = QtWidgets.QPushButton("Build", parent)
+        button.clicked.connect(self.apply)
+        main_layout.addWidget(button)
+
+        settings: Settings = self.tool_settings()
+        settings.window_geo.bind(
+            setter=self.restoreGeometry,
+            getter=self.saveGeometry,
+            encoder=utils.qt_to_ascii,
+            decoder=utils.ascii_to_qt,
+        )
+        settings.mode.bind(
+            setter=mode.setCurrentIndex,
+            getter=mode.currentIndex,
+        )
+
+    @dcc.undo
+    def apply(self) -> None:
+        """Validates inputs and builds the geometry constraint rig."""
+        self.save_settings()
+
+        geometry: str = self.__geometry.text()
+        markers: list[str] = self.__markers.text_as_list()
+        if not geometry or not markers:
+            _logger.error(
+                "Geometry and Marker nodes are required to apply Geometry Constraint."
+            )
+            return
+
+        settings: Settings = self.tool_settings()
+        result: bool = apply(
+            geometry,
+            markers,
+            mode=ConstraintMode(settings.mode.value()),
+        )
+        if result:
+            cmds.select(*markers)
+            _logger.info("Done.")
 
 
 # TODO: Consider moving to amaterasu.base (e.g., dcc.node).
@@ -90,6 +203,118 @@ def get_geometry_shape(geometry: str) -> tuple[str, str] | None:
 
 
 # TODO: Consider moving to amaterasu.base (e.g., dcc.rig).
+def cancel_joint_orient(prefix: str, target: str, decompose_mtx: str) -> str:
+    """Creates quaternion nodes to cancel out joint orientation.
+
+    Args:
+        prefix (str): The naming prefix for created nodes.
+        target (str): The target joint node name.
+        decompose_mtx (str): The decomposeMatrix node driving the target.
+
+    Returns:
+        str: The output rotate plug name after canceling joint orient.
+    """
+    joint_orient_quat: str = cmds.createNode(
+        "eulerToQuat", name=f"{prefix}_etq"
+    )
+    cmds.connectAttr(
+        f"{target}.jointOrient", f"{joint_orient_quat}.inputRotate"
+    )
+
+    invert_joint_orient_quat: str = cmds.createNode(
+        "quatInvert", name=f"{prefix}_qi"
+    )
+    cmds.connectAttr(
+        f"{joint_orient_quat}.outputQuat",
+        f"{invert_joint_orient_quat}.inputQuat",
+    )
+
+    remove_orient_prod: str = cmds.createNode("quatProd", name=f"{prefix}_qp")
+    cmds.connectAttr(
+        f"{decompose_mtx}.outputQuat",
+        f"{remove_orient_prod}.input1Quat",
+    )
+    cmds.connectAttr(
+        f"{invert_joint_orient_quat}.outputQuat",
+        f"{remove_orient_prod}.input2Quat",
+    )
+
+    joint_orient_euler: str = cmds.createNode(
+        "quatToEuler", name=f"{prefix}_qte"
+    )
+    cmds.connectAttr(
+        f"{remove_orient_prod}.outputQuat",
+        f"{joint_orient_euler}.inputQuat",
+    )
+    cmds.connectAttr(
+        f"{target}.rotateOrder",
+        f"{joint_orient_euler}.inputRotateOrder",
+    )
+    return f"{joint_orient_euler}.outputRotate"
+
+
+# TODO: Consider moving to amaterasu.base (e.g., dcc.rig).
+def connect_matrix_constraint(
+    prefix: str,
+    source: str,
+    target: str,
+    mode: int = ConstraintMode.PARENT,
+) -> None:
+    """Connects a source node to a target node using matrix nodes.
+
+    Maintains the initial transform offset between the source and target.
+
+    Args:
+        prefix (str): The naming prefix for created utility nodes.
+        source (str): The driving transform node name.
+        target (str): The constrained target transform node name.
+        mode (int, optional): Constraint mode (0: Parent, 1: Point).
+            Defaults to ConstraintMode.PARENT.
+    """
+    source_plug: str = f"{source}.worldMatrix[0]"
+    if mode == ConstraintMode.POINT:
+        pick_mtx: str = cmds.createNode("pickMatrix", name=f"{prefix}_pickMtx")
+        cmds.setAttr(f"{pick_mtx}.useRotate", False)
+        cmds.setAttr(f"{pick_mtx}.useScale", False)
+        cmds.setAttr(f"{pick_mtx}.useShear", False)
+        cmds.connectAttr(source_plug, f"{pick_mtx}.inputMatrix")
+        source_plug = f"{pick_mtx}.outputMatrix"
+
+    source_mtx: OpenMaya.MMatrix = OpenMaya.MMatrix(cmds.getAttr(source_plug))
+    target_mtx: OpenMaya.MMatrix = OpenMaya.MMatrix(
+        cmds.getAttr(f"{target}.worldMatrix[0]")
+    )
+    offset_mtx: OpenMaya.MMatrix = target_mtx * source_mtx.inverse()
+
+    mult_mtx: str = cmds.createNode("multMatrix", name=f"{prefix}_multMtx")
+    offset_mtx_list: list[float] = list(offset_mtx)  # type: ignore
+    cmds.setAttr(f"{mult_mtx}.matrixIn[0]", offset_mtx_list, type="matrix")
+    cmds.connectAttr(source_plug, f"{mult_mtx}.matrixIn[1]")
+    cmds.connectAttr(
+        f"{target}.parentInverseMatrix[0]", f"{mult_mtx}.matrixIn[2]"
+    )
+
+    decompose_mtx: str = cmds.createNode(
+        "decomposeMatrix", name=f"{prefix}_decomposeMtx"
+    )
+    cmds.connectAttr(f"{mult_mtx}.matrixSum", f"{decompose_mtx}.inputMatrix")
+    cmds.connectAttr(
+        f"{target}.rotateOrder", f"{decompose_mtx}.inputRotateOrder"
+    )
+
+    cmds.connectAttr(
+        f"{decompose_mtx}.outputTranslate", f"{target}.translate", force=True
+    )
+
+    if mode == ConstraintMode.PARENT:
+        rotate_plug: str = f"{decompose_mtx}.outputRotate"
+        if cmds.objectType(target) == "joint":
+            rotate_plug = cancel_joint_orient(prefix, target, decompose_mtx)
+
+        cmds.connectAttr(rotate_plug, f"{target}.rotate", force=True)
+
+
+# TODO: Consider moving to amaterasu.base (e.g., dcc.rig).
 def create_follicle(
     name: str,
     geometry: str,
@@ -115,6 +340,7 @@ def create_follicle(
         "transform", name=f"{name}_follicle"
     )
     cmds.setAttr(f"{follicle_transform}.visibility", False)
+    cmds.setAttr(f"{follicle_transform}.inheritsTransform", False)
 
     follicle_shape: str = cmds.createNode(
         "follicle",
@@ -147,7 +373,7 @@ def apply(
     parent: str = "geometryConstraint_grp",
     mode: int = ConstraintMode.PARENT,
 ) -> bool:
-    """Creates a follicle-based geometry constraint rig for marker nodes.
+    """Creates a follicle-based matrix geometry constraint rig.
 
     Args:
         geometry (str): The transform node of the target geometry (mesh or
@@ -155,8 +381,8 @@ def apply(
         markers (list[str]): Transform nodes to constrain to the geometry.
         parent (str, optional): Group node name to parent created follicles
             under. Defaults to "geometryConstraint_grp".
-        mode (int, optional): Constraint mode (1: parentConstraint,
-            2: pointConstraint). Defaults to ConstraintMode.PARENT.
+        mode (int, optional): Constraint mode (0: Parent, 1: Point).
+            Defaults to ConstraintMode.PARENT.
 
     Returns:
         bool: True if the rig was created successfully, False otherwise.
@@ -172,6 +398,8 @@ def apply(
     shape_info: tuple[str, str] | None = get_geometry_shape(geometry)
     if shape_info is None:
         return False
+
+    dcc.plugin.load(PLUGIN_NAME)
 
     geo_shape: str = shape_info[0]
     shape_type: str = shape_info[1]
@@ -225,6 +453,9 @@ def apply(
                 v_param,
             )
 
+            if parent:
+                follicle_transform = cmds.parent(follicle_transform, parent)[0]
+
             dcc.attribute.add_float(
                 marker,
                 "paramU",
@@ -240,41 +471,27 @@ def apply(
             cmds.connectAttr(f"{marker}.paramU", f"{follicle_shape}.parameterU")
             cmds.connectAttr(f"{marker}.paramV", f"{follicle_shape}.parameterV")
 
-            if mode == ConstraintMode.PARENT:
-                cmds.parentConstraint(
-                    follicle_transform,
-                    marker,
-                    maintainOffset=True,
-                )
-
-            else:
-                cmds.pointConstraint(
-                    follicle_transform,
-                    marker,
-                    maintainOffset=True,
-                )
-
-            if parent:
-                cmds.parent(follicle_transform, parent)
+            connect_matrix_constraint(
+                marker_name,
+                follicle_transform,
+                marker,
+                mode=mode,
+            )
 
     finally:
         if cmds.objExists(closest_point):
             cmds.delete(closest_point)
 
+    dcc.node.hide_history(markers)
     return True
 
 
-def main() -> None:
-    """Applies a geometry constraint rig to the current selection.
+def main(unique_id: str = "") -> None:
+    """Initializes and displays the main application window.
 
-    Select one or more marker transform nodes followed by a target geometry
-    node (mesh or NURBS surface).
+    Args:
+        unique_id (str, optional): A unique identifier for restoring
+            window states. Defaults to "".
     """
-    selection: list[str] = cmds.ls(selection=True, type="transform") or []
-    if len(selection) < 2:
-        _logger.error("Select marker nodes followed by a target geometry node.")
-        return
-
-    if apply(selection[-1], selection[:-1]):
-        cmds.select(*selection[:-1])
-        _logger.info("Done.")
+    window: MainWindow = MainWindow(unique_id=unique_id)
+    window.show()
