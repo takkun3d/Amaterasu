@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import json
 import os
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
 from maya import cmds, mel
@@ -52,6 +53,8 @@ class Settings(framework.ToolSettings):
             (0: XY, 1: YZ, 2: XZ).
         direction (framework.Variant[bool]): Whether mirroring runs from
             positive to negative space.
+        round_decimals (framework.Variant[int]): Number of decimal places
+            used when rounding skin weights.
     """
 
     window_geo: framework.Variant[str] = framework.Variant("")
@@ -59,6 +62,7 @@ class Settings(framework.ToolSettings):
     threshold: framework.Variant[float] = framework.Variant(0.1)
     across: framework.Variant[int] = framework.Variant(1)
     direction: framework.Variant[bool] = framework.Variant(True)
+    round_decimals: framework.Variant[int] = framework.Variant(3)
 
 
 class TransferSkinWeightWidget(QtWidgets.QWidget):
@@ -247,6 +251,66 @@ class MirrorSkinWeightWidget(QtWidgets.QWidget):
             value (bool): True to mirror from positive to negative.
         """
         self.__direction.setChecked(value)
+
+
+class RoundSkinWeightWidget(QtWidgets.QWidget):
+    """Widget for rounding skin weights to a specified decimal precision.
+
+    Attributes:
+        apply_requested (QtCore.Signal): Emitted when the round button is
+            clicked.
+    """
+
+    apply_requested: QtCore.Signal = QtCore.Signal()
+
+    def __init__(
+        self,
+        parent: QtWidgets.QWidget | None = None,
+        flag: QtCore.Qt.WindowType = QtCore.Qt.WindowType.Widget,
+    ) -> None:
+        """Initializes the round skin weight widget.
+
+        Args:
+            parent (QtWidgets.QWidget | None, optional): The parent widget.
+                Defaults to None.
+            flag (QtCore.Qt.WindowType, optional): The Qt window flags.
+                Defaults to Widget.
+        """
+        super().__init__(parent, flag)
+
+        main_layout: QtWidgets.QVBoxLayout = QtWidgets.QVBoxLayout(self)
+        main_layout.setContentsMargins(0, 0, 0, 0)
+
+        form_layout: widgets.FormLayout = widgets.FormLayout(self)
+        form_layout.setContentsMargins(0, 0, 0, 0)
+        main_layout.addLayout(form_layout)
+
+        self.__decimals: QtWidgets.QSpinBox = QtWidgets.QSpinBox(self)
+        self.__decimals.setRange(0, 6)
+        self.__decimals.setMinimumWidth(50)
+        form_layout.addRow(widgets.FormLabel("Decimals"), self.__decimals)
+
+        button: QtWidgets.QPushButton = QtWidgets.QPushButton(
+            "Round Skin Weights", self
+        )
+        button.clicked.connect(self.apply_requested.emit)
+        main_layout.addWidget(button)
+
+    def decimals(self) -> int:
+        """Returns the number of decimal places for rounding.
+
+        Returns:
+            int: The number of decimal places.
+        """
+        return self.__decimals.value()
+
+    def set_decimals(self, value: int) -> None:
+        """Sets the number of decimal places for rounding.
+
+        Args:
+            value (int): The number of decimal places to set.
+        """
+        self.__decimals.setValue(value)
 
 
 class UtilitiesWidget(QtWidgets.QWidget):
@@ -631,6 +695,7 @@ class MainWindow(framework.ToolWindow[Settings]):
         self.__utilities: UtilitiesWidget
         self.__transfer_weight: TransferSkinWeightWidget
         self.__mirror_skin_weight: MirrorSkinWeightWidget
+        self.__round_skin_weight: RoundSkinWeightWidget
 
     def create_ui(self, parent: QtWidgets.QWidget) -> None:
         """Creates the tool-specific user interface elements.
@@ -658,6 +723,12 @@ class MainWindow(framework.ToolWindow[Settings]):
         self.__mirror_skin_weight = MirrorSkinWeightWidget(parent)
         self.__mirror_skin_weight.apply_requested.connect(self.apply_mirror)
         layout.addWidget(self.__mirror_skin_weight)
+
+        layout.addWidget(widgets.HorizontalLine(parent))
+
+        self.__round_skin_weight = RoundSkinWeightWidget(parent)
+        self.__round_skin_weight.apply_requested.connect(self.apply_round)
+        layout.addWidget(self.__round_skin_weight)
         layout.addStretch(True)
 
         settings: Settings = self.tool_settings()
@@ -682,6 +753,10 @@ class MainWindow(framework.ToolWindow[Settings]):
         settings.direction.bind(
             setter=self.__mirror_skin_weight.set_direction,
             getter=self.__mirror_skin_weight.direction,
+        )
+        settings.round_decimals.bind(
+            setter=self.__round_skin_weight.set_decimals,
+            getter=self.__round_skin_weight.decimals,
         )
         self.__transfer_weight.set_valid_options()
 
@@ -746,6 +821,21 @@ class MainWindow(framework.ToolWindow[Settings]):
             settings.across.value(),
             settings.direction.value(),
         )
+
+    @dcc.undo
+    def apply_round(self) -> None:
+        """Validates selection and rounds skin weights on target points."""
+        self.save_settings()
+
+        selection: list[str] = cmds.ls(selection=True, flatten=True)
+        if not selection:
+            _logger.error(
+                "Select at least one skinned object or component to round."
+            )
+            return
+
+        settings: Settings = self.tool_settings()
+        round_skin_weights(selection, settings.round_decimals.value())
 
 
 # TODO: Consider moving to amaterasu.base (e.g., dcc.node or dcc.openmaya). ???
@@ -1108,6 +1198,204 @@ def go_to_bind_pose(nodes: list[str]) -> bool:
         return False
 
     return True
+
+
+# TODO: Consider moving to amaterasu.base (e.g., dcc.skin).
+def round_skin_weights(nodes: list[str], decimals: int = 3) -> bool:
+    """Rounds skin weights to the specified decimal places without leaking.
+
+    Supports both full object selections and component selections. Only
+    unlocked influences with existing non-zero weights are adjusted, and any
+    remainder is absorbed into the strongest active influence.
+
+    Args:
+        nodes (list[str]): Selected transform, shape, or component names.
+        decimals (int, optional): Number of decimal places to round to.
+            Defaults to 3.
+
+    Returns:
+        bool: True if at least one skinCluster was processed, False otherwise.
+    """
+    points_by_shape: dict[str, list[str]] = _collect_points_by_shape(nodes)
+    if not points_by_shape:
+        _logger.error("No deformable objects or components found.")
+        return False
+
+    processed: bool = False
+    for shape, points in points_by_shape.items():
+        skin_cluster: str = find_related_skin_cluster(shape)
+        if not skin_cluster:
+            _logger.warning("Could not find skinCluster: %s", shape)
+            continue
+
+        influences: list[str] = (
+            cmds.skinCluster(skin_cluster, query=True, influence=True) or []  # type: ignore
+        )
+        if not influences:
+            continue
+
+        locked_flags: list[bool] = [
+            bool(
+                cmds.objExists(f"{infl}.lockInfluenceWeights")
+                and cmds.getAttr(f"{infl}.lockInfluenceWeights")
+            )
+            for infl in influences
+        ]
+
+        orig_nw: int = cmds.getAttr(f"{skin_cluster}.nw")
+        orig_envelope: float = cmds.getAttr(f"{skin_cluster}.envelope")
+        cmds.setAttr(f"{skin_cluster}.nw", 0)
+        cmds.setAttr(f"{skin_cluster}.envelope", 0)
+
+        try:
+            for point in points:
+                weights: list[float] = cmds.skinPercent(
+                    skin_cluster, point, query=True, value=True
+                )  # type: ignore
+                updates: list[tuple[int, float]] = _round_weight_values(
+                    weights, locked_flags, decimals
+                )
+                if not updates:
+                    continue
+
+                transform_values: list[tuple[str, float]] = [
+                    (influences[idx], value) for idx, value in updates
+                ]
+                cmds.skinPercent(
+                    skin_cluster,
+                    point,
+                    normalize=False,
+                    relative=False,
+                    transformValue=transform_values,
+                )
+
+        finally:
+            cmds.setAttr(f"{skin_cluster}.envelope", orig_envelope)
+            cmds.setAttr(f"{skin_cluster}.nw", orig_nw)
+
+        processed = True
+        _logger.info("Rounded skin weights (%d decimals): %s", decimals, shape)
+
+    return processed
+
+
+# TODO: Consider moving to amaterasu.base (e.g., dcc.skin).
+def _collect_points_by_shape(nodes: list[str]) -> dict[str, list[str]]:
+    """Groups deformable points by shape node from objects or components.
+
+    Args:
+        nodes (list[str]): Selected transform, shape, or component names.
+
+    Returns:
+        dict[str, list[str]]: Mapping of full shape paths to deduplicated
+            component lists.
+    """
+    grouped: dict[str, list[str]] = {}
+    poly_components: list[str] = []
+    direct_components: list[str] = []
+    objects: list[str] = []
+
+    for item in nodes:
+        if "." not in item:
+            objects.append(item)
+        elif any(tag in item for tag in (".e[", ".f[", ".map[", ".vtxFace[")):
+            poly_components.append(item)
+        else:
+            direct_components.append(item)
+
+    if poly_components:
+        converted: list[str] = dcc.mesh.to_vertex(poly_components)
+        direct_components.extend(converted)
+
+    for comp in direct_components:
+        owner: str = comp.split(".")[0]
+        shapes: list[str] = cmds.listRelatives(
+            owner, shapes=True, noIntermediate=True, fullPath=True
+        ) or cmds.ls(owner, long=True)
+        if not shapes:
+            continue
+
+        grouped.setdefault(shapes[0], []).append(comp)
+
+    for obj in objects:
+        shapes = cmds.listRelatives(
+            obj, shapes=True, noIntermediate=True, fullPath=True
+        ) or cmds.ls(obj, type="controlPoint", long=True)
+        if not shapes:
+            continue
+
+        points: list[str] = _get_deformable_points(shapes[0])
+        if points:
+            grouped.setdefault(shapes[0], []).extend(points)
+
+    return {
+        shape: list(dict.fromkeys(points)) for shape, points in grouped.items()
+    }
+
+
+# TODO: Consider moving to amaterasu.base (e.g., dcc.skin).
+def _round_weight_values(
+    weights: list[float],
+    locked_flags: list[bool],
+    decimals: int,
+) -> list[tuple[int, float]]:
+    """Rounds active unlocked weights while preserving total weight of 1.0.
+
+    Only influences with non-zero weights and unlocked status are modified.
+    Any rounding remainder is absorbed by the largest active unlocked
+    influence so unrelated influences never receive leaked weights.
+
+    Args:
+        weights (list[float]): Current influence weight values for a point.
+        locked_flags (list[bool]): Lock status corresponding to each influence.
+        decimals (int): Number of decimal places to round to.
+
+    Returns:
+        list[tuple[int, float]]: List of (influence_index, rounded_weight)
+            pairs for active unlocked influences.
+    """
+    quant: Decimal = Decimal(1) if decimals <= 0 else Decimal(f"1e-{decimals}")
+    locked_sum: Decimal = Decimal(0)
+    active_unlocked: list[tuple[int, Decimal]] = []
+
+    for idx, (weight, is_locked) in enumerate(zip(weights, locked_flags)):
+        dec_weight: Decimal = Decimal(str(weight))
+        if is_locked:
+            locked_sum += dec_weight
+        elif weight > 0.0:
+            active_unlocked.append((idx, dec_weight))
+
+    if not active_unlocked:
+        return []
+
+    target_sum: Decimal = max(Decimal(0), Decimal(1) - locked_sum)
+    rounded: dict[int, Decimal] = {
+        idx: val.quantize(quant, rounding=ROUND_HALF_UP)
+        for idx, val in active_unlocked
+    }
+
+    diff: Decimal = target_sum - sum(rounded.values(), Decimal(0))
+    if diff != Decimal(0):
+        ordered_indices: list[int] = [
+            idx
+            for idx, _ in sorted(
+                active_unlocked, key=lambda pair: pair[1], reverse=True
+            )
+        ]
+        if diff > Decimal(0):
+            rounded[ordered_indices[0]] += diff
+
+        else:
+            remaining: Decimal = -diff
+            for idx in ordered_indices:
+                if remaining <= Decimal(0):
+                    break
+
+                deduction: Decimal = min(rounded[idx], remaining)
+                rounded[idx] -= deduction
+                remaining -= deduction
+
+    return [(idx, float(val)) for idx, val in rounded.items()]
 
 
 def _sanitize_filename(node: str) -> str:
