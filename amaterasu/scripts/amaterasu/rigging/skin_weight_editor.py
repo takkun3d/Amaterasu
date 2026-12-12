@@ -1,996 +1,1562 @@
-# ==============================================================================
+# Copyright (c) 2014-2026 takkun (takkun3d). Released under the MIT License.
 #
-# Skin Weight Editor
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
 #
-# ==============================================================================
+# The above copyright notice and this permission notice shall be included in all
+# copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+"""Provides tools to edit, transfer, mirror, and export/import skin weights."""
+
 from __future__ import annotations
-from typing import TYPE_CHECKING, Any
-import os
+
 import json
+import os
+from typing import Any
 
-try:
-    from PySide2.QtCore import Qt, QSize
-    from PySide2.QtWidgets import (
-        QWidget,
-        QVBoxLayout,
-        QHBoxLayout,
-        QCheckBox,
-        QDoubleSpinBox,
-        QButtonGroup,
-        QPushButton,
-        QMessageBox,
-        QFileDialog,
-    )
-
-except ImportError:
-    if not TYPE_CHECKING:
-        from PySide6.QtCore import Qt, QSize
-        from PySide6.QtWidgets import (
-            QWidget,
-            QVBoxLayout,
-            QHBoxLayout,
-            QCheckBox,
-            QDoubleSpinBox,
-            QButtonGroup,
-            QPushButton,
-            QMessageBox,
-            QFileDialog,
-        )
 from maya import cmds, mel
-from ..lib import logger, parser, utility, widgets
+from maya.api import OpenMaya
+
+from amaterasu.base import dcc, framework, utils, widgets
+from amaterasu.base.qt import QtCore, QtWidgets
+
+__product__: str = "Skin Weight Editor"
+__version__: str = "1.50"
+_logger: utils.Logger = utils.get_logger(__product__)
+
+ICON_SIZE: QtCore.QSize = QtCore.QSize(24, 24)
+MIRROR_MODES: tuple[str, str, str] = ("XY", "YZ", "XZ")
 
 
-# ==============================================================================
-#
-# Variables
-#
-# ==============================================================================
-__product__: str = 'Skin Weight Editor'
-__version__: str = '1.4'
-__doc__ = 'This tool helps to edit skin weights.'
-__copyright__ = (
-    'Copyright (c) 2014-2026 takkun (takkun3d). Released under the MIT License.'
-)
-_logger: logger.Logger = logger.get_logger(__product__)
-ICON_SIZE: QSize = QSize(24, 24)
+class Settings(framework.ToolSettings):
+    """Settings for the Skin Weight Editor tool.
+
+    Attributes:
+        window_geo (framework.Variant[str]): The saved window geometry.
+        transfer_method (framework.Variant[int]): The skin weight transfer
+            method (0: Default, 1: Proximity).
+        threshold (framework.Variant[float]): The distance threshold used
+            for proximity-based masked transfer.
+        across (framework.Variant[int]): The mirror plane index
+            (0: XY, 1: YZ, 2: XZ).
+        direction (framework.Variant[bool]): Whether mirroring runs from
+            positive to negative space.
+    """
+
+    window_geo: framework.Variant[str] = framework.Variant("")
+    transfer_method: framework.Variant[int] = framework.Variant(0)
+    threshold: framework.Variant[float] = framework.Variant(0.1)
+    across: framework.Variant[int] = framework.Variant(1)
+    direction: framework.Variant[bool] = framework.Variant(True)
 
 
-# ==============================================================================
-#
-# Classes
-#
-# ==============================================================================
-class Settings(parser.ToolSettings):
-    '''Settings for tool.'''
+class TransferSkinWeightWidget(QtWidgets.QWidget):
+    """Widget for transferring skin weights between skinned meshes.
 
-    window_geo: parser.Variant[str] = parser.Variant('')
-    transfer_method: parser.Variant[int] = parser.Variant(0)
-    threshold: parser.Variant[float] = parser.Variant(0.1)
-    across: parser.Variant[int] = parser.Variant(1)
-    direction: parser.Variant[bool] = parser.Variant(True)
+    Attributes:
+        apply_requested (QtCore.Signal): Emitted when the transfer button is
+            clicked.
+        preview_requested (QtCore.Signal): Emitted when the select target
+            vertices button is clicked.
+    """
 
-
-class TransferSkinWeight(QWidget):
-    '''Transfer Skin Weight Widget'''
+    apply_requested: QtCore.Signal = QtCore.Signal()
+    preview_requested: QtCore.Signal = QtCore.Signal()
 
     def __init__(
         self,
-        parent: QWidget | None = None,
-        flag: Qt.WindowFlags = Qt.WindowFlags(),
+        parent: QtWidgets.QWidget | None = None,
+        flag: QtCore.Qt.WindowType = QtCore.Qt.WindowType.Widget,
     ) -> None:
-        '''Initialize widget.'''
+        """Initializes the transfer skin weight widget.
+
+        Args:
+            parent (QtWidgets.QWidget | None, optional): The parent widget.
+                Defaults to None.
+            flag (QtCore.Qt.WindowType, optional): The Qt window flags.
+                Defaults to Widget.
+        """
         super().__init__(parent, flag)
 
-        main_layout = QVBoxLayout(self)
+        main_layout: QtWidgets.QVBoxLayout = QtWidgets.QVBoxLayout(self)
         main_layout.setContentsMargins(0, 0, 0, 0)
 
-        self.__layout = widgets.FormLayout(self)
-        self.__layout.setContentsMargins(0, 0, 0, 0)
-        main_layout.addLayout(self.__layout)
+        self.__form_layout: widgets.FormLayout = widgets.FormLayout(self)
+        self.__form_layout.setContentsMargins(0, 0, 0, 0)
+        main_layout.addLayout(self.__form_layout)
 
-        self.__method: widgets.RadioButtons = widgets.RadioButtons(self)
-        self.__method.set_labels(('Default', 'Proximity'))
-        button_group: QButtonGroup = self.__method.button_group()
-        button_group.buttonClicked.connect(self.update_ui)
-        self.__layout.addRow(widgets.FormLabel('Method'), self.__method)
+        self.__method: QtWidgets.QComboBox = QtWidgets.QComboBox(self)
+        self.__method.addItem("Default")
+        self.__method.addItem("Proximity")
+        self.__method.currentIndexChanged.connect(self.set_valid_options)
+        self.__form_layout.addRow(widgets.FormLabel("Method"), self.__method)
 
-        self.__threshold: QDoubleSpinBox = QDoubleSpinBox(self)
-        self.__threshold.setRange(0, 1000)
+        self.__threshold: QtWidgets.QDoubleSpinBox = QtWidgets.QDoubleSpinBox(
+            self
+        )
+        self.__threshold.setRange(0.0, 1000.0)
         self.__threshold.setDecimals(3)
         self.__threshold.setSingleStep(0.05)
-        self.__layout.addRow(widgets.FormLabel('Threshold'), self.__threshold)
-        self.__threshold_idx: int = self.__layout.row_id()
-
-        button = QPushButton('Transfer Skin Weight', self)
-        button.clicked.connect(self.apply)
-        main_layout.addWidget(button)
-
-    def load_settings(self) -> None:
-        '''Load Settings.'''
-        settings: Settings = Settings.instance(__name__, True)
-        self.__method.set_check_id(settings.transfer_method.value())
-        self.__threshold.setValue(settings.threshold.value())
-        self.update_ui()
-
-    def save_settings(self) -> None:
-        '''Save Settings.'''
-        settings: Settings = Settings.instance(__name__, True)
-        settings.transfer_method.set_value(self.__method.check_id())
-        settings.threshold.set_value(self.__threshold.value())
-
-    def reset_settings(self) -> None:
-        '''Reset Settings.'''
-        settings: Settings = Settings.instance(__name__, True)
-        settings.reset()
-        self.load_settings()
-
-    def update_ui(self) -> None:
-        '''Update UI'''
-        self.__layout.set_row_enabled(
-            self.__threshold_idx, self.__method.check_id() == 1
+        self.__form_layout.addRow(
+            widgets.FormLabel("Threshold"), self.__threshold
         )
+        self.__threshold_idx: int = self.__form_layout.row_id()
 
-    @widgets.undo
-    def apply(self) -> None:
-        '''Apply'''
-        self.save_settings()
+        button_layout: QtWidgets.QHBoxLayout = QtWidgets.QHBoxLayout()
+        main_layout.addLayout(button_layout)
 
-        selection: list[str] = cmds.ls(selection=True, exactType='transform')
-        if not selection or len(selection) <= 1:
-            QMessageBox.critical(
-                self, 'Error', 'Must select a source and a destination skin.'
-            )
-            return
+        transfer_button: QtWidgets.QPushButton = QtWidgets.QPushButton(
+            "Transfer Skin Weights", self
+        )
+        transfer_button.clicked.connect(self.apply_requested.emit)
+        button_layout.addWidget(transfer_button)
 
-        if self.__method.check_id() == 0:
-            transfer_skin_weight(selection[0], selection[1:])
+        self.__preview_button: widgets.IconButton = widgets.IconButton(self)
+        self.__preview_button.set_icon("a_select.png")
+        self.__preview_button.setIconSize(ICON_SIZE)
+        self.__preview_button.setToolTip("Select Target Vertices")
+        self.__preview_button.clicked.connect(self.preview_requested.emit)
+        button_layout.addWidget(self.__preview_button)
 
-        else:
-            masked_transfer_skin_weight(
-                selection[:-1], selection[-1], self.__threshold.value()
-            )
+    def method(self) -> int:
+        """Returns the currently selected transfer method index.
+
+        Returns:
+            int: The selected transfer method index (0: Default, 1: Proximity).
+        """
+        return self.__method.currentIndex()
+
+    def set_method(self, value: int) -> None:
+        """Sets the transfer method index and updates option states.
+
+        Args:
+            value (int): The transfer method index to select.
+        """
+        self.__method.setCurrentIndex(value)
+        self.set_valid_options()
+
+    def threshold(self) -> float:
+        """Returns the current proximity distance threshold.
+
+        Returns:
+            float: The distance threshold value.
+        """
+        return self.__threshold.value()
+
+    def set_threshold(self, value: float) -> None:
+        """Sets the proximity distance threshold value.
+
+        Args:
+            value (float): The distance threshold value to set.
+        """
+        self.__threshold.setValue(value)
+
+    def set_valid_options(self) -> None:
+        """Synchronizes option states based on the selected transfer method."""
+        is_proximity: bool = self.__method.currentIndex() == 1
+        self.__form_layout.set_row_enabled(self.__threshold_idx, is_proximity)
+        self.__preview_button.setEnabled(is_proximity)
 
 
-class MirrorSkinWeight(QWidget):
-    '''Mirror Skin Weight Widget'''
+class MirrorSkinWeightWidget(QtWidgets.QWidget):
+    """Widget for mirroring skin weights across a plane.
+
+    Attributes:
+        apply_requested (QtCore.Signal): Emitted when the mirror button is
+            clicked.
+    """
+
+    apply_requested: QtCore.Signal = QtCore.Signal()
 
     def __init__(
         self,
-        parent: QWidget | None = None,
-        flag: Qt.WindowFlags = Qt.WindowFlags(),
+        parent: QtWidgets.QWidget | None = None,
+        flag: QtCore.Qt.WindowType = QtCore.Qt.WindowType.Widget,
     ) -> None:
-        '''Initialize widget.'''
+        """Initializes the mirror skin weight widget.
+
+        Args:
+            parent (QtWidgets.QWidget | None, optional): The parent widget.
+                Defaults to None.
+            flag (QtCore.Qt.WindowType, optional): The Qt window flags.
+                Defaults to Widget.
+        """
         super().__init__(parent, flag)
 
-        main_layout = QVBoxLayout(self)
+        main_layout: QtWidgets.QVBoxLayout = QtWidgets.QVBoxLayout(self)
         main_layout.setContentsMargins(0, 0, 0, 0)
 
-        layout = widgets.FormLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        main_layout.addLayout(layout)
+        form_layout: widgets.FormLayout = widgets.FormLayout(self)
+        form_layout.setContentsMargins(0, 0, 0, 0)
+        main_layout.addLayout(form_layout)
 
-        self.__across: widgets.RadioButtons = widgets.RadioButtons(self)
-        self.__across.set_labels(('XY', 'YZ', 'XZ'))
-        layout.addRow(widgets.FormLabel('Across'), self.__across)
+        self.__across: QtWidgets.QComboBox = QtWidgets.QComboBox(self)
+        self.__across.addItems(MIRROR_MODES)
+        form_layout.addRow(widgets.FormLabel("Across"), self.__across)
 
-        self.__direction = QCheckBox('Positive to negative', self)
-        layout.addRow('', self.__direction)
+        self.__direction: QtWidgets.QCheckBox = QtWidgets.QCheckBox(
+            "Positive to negative", self
+        )
+        form_layout.addRow("", self.__direction)
 
-        button = QPushButton('Mirror Skin Weight', self)
-        button.clicked.connect(self.apply)
+        button: QtWidgets.QPushButton = QtWidgets.QPushButton(
+            "Mirror Skin Weights", self
+        )
+        button.clicked.connect(self.apply_requested.emit)
         main_layout.addWidget(button)
 
-    def load_settings(self) -> None:
-        '''Load Settings.'''
-        settings: Settings = Settings.instance(__name__, True)
-        self.__across.set_check_id(settings.across.value())
-        self.__direction.setChecked(settings.direction.value())
+    def across(self) -> int:
+        """Returns the selected mirror plane index.
 
-    def save_settings(self) -> None:
-        '''Save Settings.'''
-        settings: Settings = Settings.instance(__name__, True)
-        settings.across.set_value(self.__across.check_id())
-        settings.direction.set_value(self.__direction.isChecked())
+        Returns:
+            int: The mirror plane index (0: XY, 1: YZ, 2: XZ).
+        """
+        return self.__across.currentIndex()
 
-    def reset_settings(self) -> None:
-        '''Reset Settings.'''
-        settings: Settings = Settings.instance(__name__, True)
-        settings.reset()
-        self.load_settings()
+    def set_across(self, value: int) -> None:
+        """Sets the mirror plane index.
 
-    @widgets.undo
-    def apply(self) -> None:
-        '''Apply'''
-        self.save_settings()
+        Args:
+            value (int): The mirror plane index to select.
+        """
+        self.__across.setCurrentIndex(value)
 
-        seleciton: list[str] = cmds.ls(selection=True, exactType='transform')
-        if not seleciton:
-            QMessageBox.critical(
-                self, 'Error', 'Must select a source and a destination skin.'
-            )
-            return
+    def direction(self) -> bool:
+        """Returns whether mirroring runs from positive to negative.
 
-        if len(seleciton) != 1:
-            src: str = seleciton[0]
-            dst: str = seleciton[1]
-        else:
-            src = seleciton[0]
-            dst = seleciton[0]
+        Returns:
+            bool: True if mirroring from positive to negative, else False.
+        """
+        return self.__direction.isChecked()
 
-        settings: Settings = Settings.instance(__name__, True)
-        mirror_skin_weight(
-            src, dst, settings.across.value(), settings.direction.value()
-        )
+    def set_direction(self, value: bool) -> None:
+        """Sets the mirror direction checkbox state.
+
+        Args:
+            value (bool): True to mirror from positive to negative.
+        """
+        self.__direction.setChecked(value)
 
 
-class Utilities(QWidget):
-    '''Utilities Widget'''
+class UtilitiesWidget(QtWidgets.QWidget):
+    """Widget providing quick-access skin weight editing utility buttons."""
 
     def __init__(
         self,
-        parent: QWidget | None = None,
-        flag: Qt.WindowFlags = Qt.WindowFlags(),
+        parent: QtWidgets.QWidget | None = None,
+        flag: QtCore.Qt.WindowType = QtCore.Qt.WindowType.Widget,
     ) -> None:
-        '''Initialize widget.'''
+        """Initializes the utilities widget.
+
+        Args:
+            parent (QtWidgets.QWidget | None, optional): The parent widget.
+                Defaults to None.
+            flag (QtCore.Qt.WindowType, optional): The Qt window flags.
+                Defaults to Widget.
+        """
         super().__init__(parent, flag)
 
-        layout = QVBoxLayout(self)
+        layout: QtWidgets.QVBoxLayout = QtWidgets.QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
 
-        # 1 --------------------------------------------------------------------
-        icon_layout = QHBoxLayout(self)
-        layout.addLayout(icon_layout)
+        # Row 1: Paint and influence utilities
+        row_1: QtWidgets.QHBoxLayout = QtWidgets.QHBoxLayout()
+        layout.addLayout(row_1)
+        self._add_icon_button(
+            row_1,
+            "a_paint.png",
+            "Paint Skin Weights Tool",
+            self.paint_skin_weights_tool,
+        )
+        self._add_icon_button(
+            row_1,
+            "a_select_influences.png",
+            "Select Bound Influences",
+            self.select_bound_influences,
+        )
+        self._add_icon_button(
+            row_1,
+            "a_lock_weight.png",
+            "Lock Influences (Selected joints/skins, or all if none selected)",
+            self.lock_influences,
+        )
+        self._add_icon_button(
+            row_1,
+            "a_unlock_weight.png",
+            "Unlock Influences "
+            "(Selected joints/skins, or all if none selected)",
+            self.unlock_influences,
+        )
+        self._add_icon_button(
+            row_1,
+            "a_add_influence.png",
+            "Add Influence / Right-click to open options.",
+            self.add_influence,
+            self.open_add_influence_options,
+        )
+        self._add_icon_button(
+            row_1,
+            "a_remove_influence.png",
+            "Remove Influence",
+            self.remove_influence,
+        )
+        self._add_icon_button(
+            row_1,
+            "a_hammer.png",
+            "Hammer Skin Weights",
+            self.hammer_skin_weights,
+        )
+        self._add_icon_button(
+            row_1,
+            "a_prune_small_weights.png",
+            "Prune Small Weights / Right-click to open options.",
+            self.prune_small_weights,
+            self.open_prune_small_weights_options,
+        )
+        self._add_icon_button(
+            row_1,
+            "a_remove_unused_influences.png",
+            "Remove Unused Influences",
+            self.remove_unused_influences,
+        )
+        row_1.addStretch(True)
 
-        button = widgets.IconButton(self)
-        button.set_icon('a_paint.png')
+        # Row 2: Copy/paste, pose, I/O, and editor utilities
+        row_2: QtWidgets.QHBoxLayout = QtWidgets.QHBoxLayout()
+        layout.addLayout(row_2)
+        self._add_icon_button(
+            row_2,
+            "a_copy.png",
+            "Copy Vertex Weights",
+            self.copy_vertex_weights,
+        )
+        self._add_icon_button(
+            row_2,
+            "a_paste.png",
+            "Paste Vertex Weights",
+            self.paste_vertex_weights,
+        )
+        self._add_icon_button(
+            row_2,
+            "a_bind_pose.png",
+            "Go to Bind Pose",
+            self.go_to_bind_pose,
+        )
+        self._add_icon_button(
+            row_2,
+            "a_import.png",
+            "Import Skin Weights",
+            self.import_weights_dialog,
+        )
+        self._add_icon_button(
+            row_2,
+            "a_batch_import.png",
+            "Batch Import Skin Weights",
+            self.batch_import_weights_dialog,
+        )
+        self._add_icon_button(
+            row_2,
+            "a_export.png",
+            "Export Skin Weights",
+            self.export_weights_dialog,
+        )
+        self._add_icon_button(
+            row_2,
+            "a_batch_export.png",
+            "Batch Export Skin Weights",
+            self.batch_export_weights_dialog,
+        )
+        self._add_icon_button(
+            row_2,
+            "a_component_editor.png",
+            "Component Editor",
+            self.open_component_editor,
+        )
+        row_2.addStretch(True)
+
+    def _add_icon_button(
+        self,
+        layout: QtWidgets.QHBoxLayout,
+        icon_name: str,
+        tooltip: str,
+        clicked_slot: Any,
+        right_clicked_slot: Any | None = None,
+    ) -> widgets.IconButton:
+        """Creates and appends an icon button to the specified layout.
+
+        Args:
+            layout (QtWidgets.QHBoxLayout): The target layout.
+            icon_name (str): The icon filename to apply.
+            tooltip (str): The tooltip text for the button.
+            clicked_slot (Any): The slot connected to left-click.
+            right_clicked_slot (Any | None, optional): The slot connected to
+                right-click. Defaults to None.
+
+        Returns:
+            widgets.IconButton: The created icon button widget.
+        """
+        button: widgets.IconButton = widgets.IconButton(self)
+        button.set_icon(icon_name)
         button.setIconSize(ICON_SIZE)
-        button.setToolTip('Paint Skin Weights Tool')
-        button.clicked.connect(self.paint_skin_weights_tool)
-        icon_layout.addWidget(button)
+        button.setToolTip(tooltip)
+        button.clicked.connect(clicked_slot)
+        if right_clicked_slot is not None:
+            button.right_clicked.connect(right_clicked_slot)
 
-        button = widgets.IconButton(self)
-        button.set_icon('a_lock_weight.png')
-        button.setIconSize(ICON_SIZE)
-        button.setToolTip('Lock Influences')
-        button.clicked.connect(self.lock_influences)
-        icon_layout.addWidget(button)
+        layout.addWidget(button)
+        return button
 
-        button = widgets.IconButton(self)
-        button.set_icon('a_unlock_weight.png')
-        button.setIconSize(ICON_SIZE)
-        button.setToolTip('Unlock Influences')
-        button.clicked.connect(self.unlock_influences)
-        icon_layout.addWidget(button)
-
-        button = widgets.IconButton(self)
-        button.set_icon('a_add_influence.png')
-        button.setIconSize(ICON_SIZE)
-        button.setToolTip('Add Influence / Right-click to open options.')
-        button.clicked.connect(self.add_influence)
-        button.right_clicked.connect(self.add_influence_option)
-        icon_layout.addWidget(button)
-
-        button = widgets.IconButton(self)
-        button.set_icon('a_remove_influence.png')
-        button.setIconSize(ICON_SIZE)
-        button.setToolTip('Remove Influence')
-        button.clicked.connect(self.remove_influence)
-        icon_layout.addWidget(button)
-
-        button = widgets.IconButton(self)
-        button.set_icon('a_hammer.png')
-        button.setIconSize(ICON_SIZE)
-        button.setToolTip('Hammer Skin Weights')
-        button.clicked.connect(self.hammer_skin_weights)
-        icon_layout.addWidget(button)
-
-        button = widgets.IconButton(self)
-        button.set_icon('a_prune_small_weights.png')
-        button.setIconSize(ICON_SIZE)
-        button.setToolTip('Prune Small Weights / Right-click to open options.')
-        button.clicked.connect(self.prune_small_weights)
-        button.right_clicked.connect(self.prune_small_weights_options)
-        icon_layout.addWidget(button)
-
-        button = widgets.IconButton(self)
-        button.set_icon('a_remove_unused_influences.png')
-        button.setIconSize(ICON_SIZE)
-        button.setToolTip('Remove Unused Influences')
-        button.clicked.connect(self.remove_unused_influences)
-        icon_layout.addWidget(button)
-        icon_layout.addStretch(True)
-
-        # 2 --------------------------------------------------------------------
-        icon_layout = QHBoxLayout(self)
-        layout.addLayout(icon_layout)
-
-        # button = widgets.IconButton(self)
-        # button.set_icon('a_transfer.png')
-        # button.setIconSize(ICON_SIZE)
-        # button.setToolTip('Transfer Skin Weights')
-        # button.clicked.connect(self.transfer_skin_weights)
-        # icon_layout.addWidget(button)
-
-        button = widgets.IconButton(self)
-        button.set_icon('a_copy.png')
-        button.setIconSize(ICON_SIZE)
-        button.setToolTip('Copy Vertex Weights')
-        button.clicked.connect(self.copy_vertex_weights)
-        icon_layout.addWidget(button)
-
-        button = widgets.IconButton(self)
-        button.set_icon('a_paste.png')
-        button.setIconSize(ICON_SIZE)
-        button.setToolTip('Paste Vertex Weights')
-        button.clicked.connect(self.paste_vertex_weights)
-        icon_layout.addWidget(button)
-
-        button = widgets.IconButton(self)
-        button.set_icon('a_import.png')
-        button.setIconSize(ICON_SIZE)
-        button.setToolTip('Import Skin Weights')
-        button.clicked.connect(self.import_skin_weights)
-        icon_layout.addWidget(button)
-
-        button = widgets.IconButton(self)
-        button.set_icon('a_batch_import.png')
-        button.setIconSize(ICON_SIZE)
-        button.setToolTip('Batch Import Skin Weights')
-        button.clicked.connect(self.batch_import_skin_weights)
-        icon_layout.addWidget(button)
-
-        button = widgets.IconButton(self)
-        button.set_icon('a_export.png')
-        button.setIconSize(ICON_SIZE)
-        button.setToolTip('Export Skin Weights')
-        button.clicked.connect(self.export_skin_weights)
-        icon_layout.addWidget(button)
-
-        button = widgets.IconButton(self)
-        button.set_icon('a_batch_export.png')
-        button.setIconSize(ICON_SIZE)
-        button.setToolTip('Batch Export Skin Weights')
-        button.clicked.connect(self.batch_export_skin_weights)
-        icon_layout.addWidget(button)
-
-        button = widgets.IconButton(self)
-        button.set_icon('a_component_editor.png')
-        button.setIconSize(ICON_SIZE)
-        button.setToolTip('Component Editor')
-        button.clicked.connect(self.component_editor)
-        icon_layout.addWidget(button)
-        icon_layout.addStretch(True)
-
-    @widgets.undo
     def paint_skin_weights_tool(self) -> None:
-        '''Paint Skin Weights Tool'''
-        mel.eval('ArtPaintSkinWeightsToolOptions;')
+        """Opens the Paint Skin Weights Tool options."""
+        mel.eval("ArtPaintSkinWeightsToolOptions;")
 
-    @widgets.undo
-    def lock_influences(self) -> None:
-        '''Lock influences'''
-        selection: list[str] = cmds.ls(selection=True)
-        joints: list[str] = cmds.ls(type='joint')
-        for joint in joints:
-            cmds.select(joint)
-            cmds.setAttr(f'{joint}.lockInfluenceWeights', True)
-
-        if selection:
-            cmds.select(*selection)
-
-    @widgets.undo
-    def unlock_influences(self) -> None:
-        '''Unlock influences'''
-        selection: list[str] = cmds.ls(selection=True)
-        joints: list[str] = cmds.ls(type='joint')
-        for joint in joints:
-            cmds.select(joint)
-            cmds.setAttr(f'{joint}.lockInfluenceWeights', False)
-
-        if selection:
-            cmds.select(*selection)
-
-    @widgets.undo
-    def add_influence(self) -> None:
-        '''Add influence'''
-        # skinCluster -e -dr 4 -ug -ps 0 -ns 10 -lw true -wt 0 -ai joint3 skinCluster1;
-        mel.eval('AddInfluence;')
-
-    @widgets.undo
-    def add_influence_option(self) -> None:
-        '''Add influence Option'''
-        mel.eval('AddInfluenceOptions;')
-
-    @widgets.undo
-    def remove_influence(self) -> None:
-        '''Remove influence'''
-        # skinCluster -e  -ri joint3 skinCluster1;
-        mel.eval('RemoveInfluence;')
-
-    @widgets.undo
-    def hammer_skin_weights(self) -> None:
-        '''Hammer Skin Weights'''
-        mel.eval('WeightHammer;')
-
-    @widgets.undo
-    def prune_small_weights(self) -> None:
-        '''Prune Small Weights Options'''
-        mel.eval('PruneSmallWeights;')
-
-    @widgets.undo
-    def prune_small_weights_options(self) -> None:
-        '''PruneSmallWeights'''
-        mel.eval('PruneSmallWeightsOptions;')
-
-    @widgets.undo
-    def remove_unused_influences(self) -> None:
-        '''Remove Unused Influences'''
-        selection: list[str] = cmds.ls(selection=True, exactType='transform')
+    @dcc.undo
+    def select_bound_influences(self) -> None:
+        """Selects influences bound to the currently selected objects."""
+        selection: list[str] = cmds.ls(selection=True, type="transform")
         if not selection:
-            QMessageBox.critical(self, 'Error', 'No skins are selected.')
+            _logger.error("Select at least one skinned object.")
             return
 
-        button = QMessageBox.warning(
-            self,
-            __product__,
-            'You can not undo this action.',
-            QMessageBox.Ok,
-            QMessageBox.Cancel,
+        select_bound_influences(selection)
+
+    @dcc.undo
+    def lock_influences(self) -> None:
+        """Locks influence weights for selected targets or all scene joints."""
+        selection: list[str] = cmds.ls(selection=True)
+        set_influences_locked(True, selection or None)
+
+    @dcc.undo
+    def unlock_influences(self) -> None:
+        """Unlocks influence weights for selected targets or all joints."""
+        selection: list[str] = cmds.ls(selection=True)
+        set_influences_locked(False, selection or None)
+
+    @dcc.undo
+    def add_influence(self) -> None:
+        """Adds selected influences to the selected skinCluster."""
+        mel.eval("AddInfluence;")
+
+    def open_add_influence_options(self) -> None:
+        """Opens the Add Influence options window."""
+        mel.eval("AddInfluenceOptions;")
+
+    @dcc.undo
+    def remove_influence(self) -> None:
+        """Removes selected influences from the selected skinCluster."""
+        mel.eval("RemoveInfluence;")
+
+    @dcc.undo
+    def hammer_skin_weights(self) -> None:
+        """Applies Weight Hammer to selected components."""
+        mel.eval("WeightHammer;")
+
+    @dcc.undo
+    def prune_small_weights(self) -> None:
+        """Prunes small skin weights on selected objects or components."""
+        mel.eval("PruneSmallWeights;")
+
+    def open_prune_small_weights_options(self) -> None:
+        """Opens the Prune Small Weights options window."""
+        mel.eval("PruneSmallWeightsOptions;")
+
+    def remove_unused_influences(self) -> None:
+        """Removes unused influences from selected skinned transforms."""
+        selection: list[str] = cmds.ls(selection=True, exactType="transform")
+        if not selection:
+            _logger.error("No skinned objects are selected.")
+            return
+
+        result: QtWidgets.QMessageBox.StandardButton = (
+            QtWidgets.QMessageBox.warning(
+                self,
+                __product__,
+                "This action cannot be undone.",
+                QtWidgets.QMessageBox.StandardButton.Ok
+                | QtWidgets.QMessageBox.StandardButton.Cancel,
+            )
         )
-        if button != QMessageBox.Ok:
+        if result != QtWidgets.QMessageBox.StandardButton.Ok:
             return
 
         remove_unused_influences(selection)
 
-    # @widgets.undo
-    # def transfer_skin_weights(self) -> None:
-    #     '''Apply'''
-    #     selection: list[str] = cmds.ls(selection=True, exactType='transform')
-    #     if not selection or len(selection) <= 1:
-    #         QMessageBox.critical(
-    #             self, 'Error', 'Must select a source and a destination skin.'
-    #         )
-    #         return
-
-    #     transfer_skin_weight(selection[0], selection[1:])
-
-    @widgets.undo
+    @dcc.undo
     def copy_vertex_weights(self) -> None:
-        '''Copy vertex weights'''
-        mel.eval('artAttrSkinWeightCopy;')
+        """Copies skin weights from the selected vertex."""
+        mel.eval("artAttrSkinWeightCopy;")
 
-    @widgets.undo
+    @dcc.undo
     def paste_vertex_weights(self) -> None:
-        '''Paste vertex weights'''
-        mel.eval('artAttrSkinWeightPaste;')
+        """Pastes copied skin weights onto the selected vertices."""
+        mel.eval("artAttrSkinWeightPaste;")
 
-    @widgets.undo
-    def import_skin_weights(self) -> None:
-        '''Apply'''
-        selection: list[str] = cmds.ls(selection=True, type='transform')
+    @dcc.undo
+    def go_to_bind_pose(self) -> None:
+        """Restores the bind pose for selected joints or skinned objects."""
+        selection: list[str] = cmds.ls(selection=True)
         if not selection:
-            QMessageBox.critical(
-                self, 'Error', 'Select polygon to import skin weight.'
-            )
+            _logger.error("Select joints or skinned objects to restore pose.")
             return
 
-        filename = QFileDialog.getOpenFileName(
-            self, 'Import', import_export_dir(), 'swd (*.swd)'
-        )
-        if filename[0] == '':
-            return  # Canceled
+        go_to_bind_pose(selection)
 
-        result = import_file(selection[0], filename[0])
-        if result:
-            _logger.info('Done.')
-
-    @widgets.undo
-    def batch_import_skin_weights(self) -> None:
-        '''Apply'''
-        selection: list[str] = cmds.ls(selection=True, type='transform')
+    @dcc.undo
+    def import_weights_dialog(self) -> None:
+        """Prompts for a file and imports skin weights to the selected node."""
+        selection: list[str] = cmds.ls(selection=True, type="transform")
         if not selection:
-            QMessageBox.critical(
-                self, 'Error', 'Select polygon to import skin weight.'
-            )
+            _logger.error("Select an object to import skin weights.")
             return
 
-        dirname = QFileDialog.getExistingDirectory(
-            self, 'Import', import_export_dir()
+        filename, _ = QtWidgets.QFileDialog.getOpenFileName(
+            self,
+            "Import Skin Weights",
+            import_export_dir(),
+            "swd (*.swd)",
         )
-        if dirname == '':
-            return  # Canceled
+        if not filename:
+            return
+
+        if import_skin_weights(selection[0], filename):
+            _logger.info("Done.")
+
+    @dcc.undo
+    def batch_import_weights_dialog(self) -> None:
+        """Prompts for a folder and batch imports weights to selected nodes."""
+        selection: list[str] = cmds.ls(selection=True, type="transform")
+        if not selection:
+            _logger.error("Select at least one object to import skin weights.")
+            return
+
+        dirname: str = QtWidgets.QFileDialog.getExistingDirectory(
+            self,
+            "Batch Import Skin Weights",
+            import_export_dir(),
+        )
+        if not dirname:
+            return
 
         for node in selection:
-            filename = os.path.join(dirname, f'{node}.swd')
-
+            safe_name: str = _sanitize_filename(node)
+            filename: str = os.path.join(dirname, f"{safe_name}.swd")
             if not os.path.exists(filename):
-                _logger.warning('Could not find weight data : %s', node)
+                _logger.warning("Could not find weight data: %s", node)
                 continue
 
-            import_file(node, filename)
+            import_skin_weights(node, filename)
 
-        _logger.info('Done')
+        _logger.info("Done.")
 
-    @widgets.undo
-    def export_skin_weights(self) -> None:
-        '''Apply'''
-        selection: list[str] = cmds.ls(selection=True, type='transform')
+    def export_weights_dialog(self) -> None:
+        """Prompts for a file and exports skin weights from the selected node."""
+        selection: list[str] = cmds.ls(selection=True, type="transform")
         if not selection:
-            QMessageBox.critical(
-                self, 'Error', 'Select polygon to export skin weight.'
-            )
+            _logger.error("Select an object to export skin weights.")
             return
 
-        filename = QFileDialog.getSaveFileName(
-            self, 'Export', import_export_dir(), 'swd (*.swd)'
+        filename, _ = QtWidgets.QFileDialog.getSaveFileName(
+            self,
+            "Export Skin Weights",
+            import_export_dir(),
+            "swd (*.swd)",
         )
-        if filename[0] == '':
-            return  # Canceled
-
-        result = export_file(selection[0], filename[0])
-        if result:
-            _logger.info('Done.')
-
-    @widgets.undo
-    def batch_export_skin_weights(self) -> None:
-        '''Multiple Apply'''
-        selection: list[str] = cmds.ls(selection=True, type='transform')
-        if not selection:
-            QMessageBox.critical(
-                self, 'Error', 'Select polygons to export skin weight.'
-            )
+        if not filename:
             return
 
-        dirname = QFileDialog.getExistingDirectory(
-            self, 'Export', import_export_dir()
+        if export_skin_weights(selection[0], filename):
+            _logger.info("Done.")
+
+    def batch_export_weights_dialog(self) -> None:
+        """Prompts for a folder and batch exports weights for selected nodes."""
+        selection: list[str] = cmds.ls(selection=True, type="transform")
+        if not selection:
+            _logger.error("Select at least one object to export skin weights.")
+            return
+
+        dirname: str = QtWidgets.QFileDialog.getExistingDirectory(
+            self,
+            "Batch Export Skin Weights",
+            import_export_dir(),
         )
-        if dirname == '':
-            return  # Canceled
+        if not dirname:
+            return
 
         for node in selection:
-            filename = os.path.join(dirname, f'{node}.swd')
-            export_file(node, filename)
+            safe_name: str = _sanitize_filename(node)
+            filename: str = os.path.join(dirname, f"{safe_name}.swd")
+            export_skin_weights(node, filename)
 
-        _logger.info('Done')
+        _logger.info("Done.")
 
-    @widgets.undo
-    def component_editor(self) -> None:
-        '''Show Component Editor'''
-        mel.eval('ComponentEditor;')
+    def open_component_editor(self) -> None:
+        """Opens the Maya Component Editor."""
+        mel.eval("ComponentEditor;")
 
 
-class MainWindow(widgets.ToolWidget):
-    '''Tool main window'''
+class MainWindow(framework.ToolWindow[Settings]):
+    """Main window for the Skin Weight Editor tool."""
 
     def __init__(
         self,
-        parent: QWidget | None = None,
-        flag: Qt.WindowFlags = Qt.WindowFlags(),
-        unique_id: str = '',
+        parent: QtWidgets.QWidget | None = None,
+        flag: QtCore.Qt.WindowType = QtCore.Qt.WindowType.Window,
+        unique_id: str = "",
     ) -> None:
-        '''Initialize widget.'''
+        """Initializes the main window.
+
+        Args:
+            parent (QtWidgets.QWidget | None, optional): The parent widget.
+                Defaults to None.
+            flag (QtCore.Qt.WindowType, optional): The Qt window flags.
+                Defaults to Window.
+            unique_id (str, optional): A unique identifier for restoring
+                window states. Defaults to "".
+        """
         super().__init__(parent, flag, unique_id)
         self.setWindowTitle(__product__)
         self.resize(400, 200)
 
-        layout = QVBoxLayout(self.option_widget())
+        self.__utilities: UtilitiesWidget
+        self.__transfer_weight: TransferSkinWeightWidget
+        self.__mirror_skin_weight: MirrorSkinWeightWidget
+
+    def create_ui(self, parent: QtWidgets.QWidget) -> None:
+        """Creates the tool-specific user interface elements.
+
+        Args:
+            parent (QtWidgets.QWidget): The parent widget for UI containment.
+        """
+        layout: QtWidgets.QVBoxLayout = QtWidgets.QVBoxLayout(parent)
         layout.setContentsMargins(0, 0, 0, 0)
 
-        self.__utilities = Utilities(self)
+        self.__utilities = UtilitiesWidget(parent)
         layout.addWidget(self.__utilities)
 
-        layout.addWidget(widgets.HorizontalLine())
+        layout.addWidget(widgets.HorizontalLine(parent))
 
-        self.__transfer_weight: TransferSkinWeight = TransferSkinWeight(self)
+        self.__transfer_weight = TransferSkinWeightWidget(parent)
+        self.__transfer_weight.apply_requested.connect(self.apply_transfer)
+        self.__transfer_weight.preview_requested.connect(
+            self.preview_transfer_targets
+        )
         layout.addWidget(self.__transfer_weight)
 
-        layout.addWidget(widgets.HorizontalLine())
+        layout.addWidget(widgets.HorizontalLine(parent))
 
-        self.__mirror_skin_weight = MirrorSkinWeight(self)
+        self.__mirror_skin_weight = MirrorSkinWeightWidget(parent)
+        self.__mirror_skin_weight.apply_requested.connect(self.apply_mirror)
         layout.addWidget(self.__mirror_skin_weight)
-        layout.addStretch()
+        layout.addStretch(True)
 
-    # override
-    def load_settings(self) -> None:
-        '''Load ui settings from file.[override]'''
-        settings: Settings = Settings.instance(__name__, True)
-        self.restoreGeometry(widgets.to_qt(settings.window_geo.value()))
-        self.__transfer_weight.load_settings()
-        self.__mirror_skin_weight.load_settings()
+        settings: Settings = self.tool_settings()
+        settings.window_geo.bind(
+            setter=self.restoreGeometry,
+            getter=self.saveGeometry,
+            encoder=utils.qt_to_ascii,
+            decoder=utils.ascii_to_qt,
+        )
+        settings.transfer_method.bind(
+            setter=self.__transfer_weight.set_method,
+            getter=self.__transfer_weight.method,
+        )
+        settings.threshold.bind(
+            setter=self.__transfer_weight.set_threshold,
+            getter=self.__transfer_weight.threshold,
+        )
+        settings.across.bind(
+            setter=self.__mirror_skin_weight.set_across,
+            getter=self.__mirror_skin_weight.across,
+        )
+        settings.direction.bind(
+            setter=self.__mirror_skin_weight.set_direction,
+            getter=self.__mirror_skin_weight.direction,
+        )
+        self.__transfer_weight.set_valid_options()
 
-    # override
-    def save_settings(self) -> None:
-        '''Save ui settings to file.[override]'''
-        settings: Settings = Settings.instance(__name__, True)
-        settings.window_geo.set_value(widgets.to_ascii(self.saveGeometry()))
-        self.__transfer_weight.save_settings()
-        self.__mirror_skin_weight.save_settings()
-        settings.write()
+    @dcc.undo
+    def preview_transfer_targets(self) -> None:
+        """Selects destination vertices within the proximity threshold."""
+        self.save_settings()
 
-    # override
-    def reset_settings(self) -> None:
-        '''Reset ui settings.[override]'''
-        settings: Settings = Settings.instance(__name__, True)
-        settings.reset()
-        self.__transfer_weight.reset_settings()
-        self.__mirror_skin_weight.reset_settings()
-        self.load_settings()
+        selection: list[str] = cmds.ls(selection=True, exactType="transform")
+        if len(selection) <= 1:
+            _logger.error(
+                "Select at least one source object and a destination object."
+            )
+            return
 
-    # override
-    def about(self) -> None:
-        '''Show a about dialog.[override]'''
-        widgets.AboutDialog.info(
-            self, __product__, __version__, __copyright__, __doc__
+        settings: Settings = self.tool_settings()
+        select_masked_transfer_vertices(
+            selection[:-1],
+            selection[-1],
+            settings.threshold.value(),
+        )
+
+    @dcc.undo
+    def apply_transfer(self) -> None:
+        """Validates selection and executes skin weight transfer."""
+        self.save_settings()
+
+        selection: list[str] = cmds.ls(selection=True, exactType="transform")
+        if len(selection) <= 1:
+            _logger.error(
+                "Select a source object and at least one destination object."
+            )
+            return
+
+        settings: Settings = self.tool_settings()
+        if settings.transfer_method.value() == 0:
+            transfer_skin_weight(selection[0], selection[1:])
+        else:
+            masked_transfer_skin_weight(
+                selection[:-1],
+                selection[-1],
+                settings.threshold.value(),
+            )
+
+    @dcc.undo
+    def apply_mirror(self) -> None:
+        """Validates selection and executes skin weight mirroring."""
+        self.save_settings()
+
+        selection: list[str] = cmds.ls(selection=True, exactType="transform")
+        if not selection:
+            _logger.error("Select at least one skinned object to mirror.")
+            return
+
+        src: str = selection[0]
+        dst: str = selection[1] if len(selection) > 1 else selection[0]
+
+        settings: Settings = self.tool_settings()
+        mirror_skin_weight(
+            src,
+            dst,
+            settings.across.value(),
+            settings.direction.value(),
         )
 
 
-# ==============================================================================
-#
-# Functions
-#
-# ==============================================================================
+# TODO: Consider moving to amaterasu.base (e.g., dcc.node or dcc.openmaya). ???
+def to_dag_path(node: str) -> OpenMaya.MDagPath:
+    """Converts a node name to an OpenMaya MDagPath.
+
+    Args:
+        node (str): The DAG node name or path.
+
+    Returns:
+        OpenMaya.MDagPath: The resolved MDagPath object.
+    """
+    selection: OpenMaya.MSelectionList = OpenMaya.MSelectionList()
+    selection.add(node)
+    return selection.getDagPath(0)  # type: ignore
+
+
+# TODO: Consider moving to amaterasu.base (e.g., dcc.node or dcc.openmaya). ???
+def to_shape_dag_path(node: OpenMaya.MDagPath) -> OpenMaya.MDagPath:
+    """Returns the shape MDagPath for the given transform or shape MDagPath.
+
+    Args:
+        node (OpenMaya.MDagPath): The input transform or shape MDagPath.
+
+    Returns:
+        OpenMaya.MDagPath: The shape MDagPath.
+    """
+    shape_dag: OpenMaya.MDagPath = OpenMaya.MDagPath(node)
+    if shape_dag.apiType() == OpenMaya.MFn.kTransform:
+        shape_dag.extendToShape()
+
+    return shape_dag
+
+
+# TODO: Consider moving to amaterasu.base (e.g., dcc.skin).
+def find_related_skin_cluster(skin_object: str) -> str:
+    """Finds the skinCluster node bound to the specified object.
+
+    Args:
+        skin_object (str): The transform or shape node name.
+
+    Returns:
+        str: The related skinCluster node name, or an empty string if none is
+            found.
+    """
+    skin_shape: str = ""
+    hidden_shape: str = ""
+
+    cp_test: list[str] = (
+        cmds.ls(skin_object, type="controlPoint", long=True) or []
+    )
+    if cp_test:
+        skin_shape = cp_test[0]
+    else:
+        relatives: list[str] = (
+            cmds.listRelatives(skin_object, shapes=True, fullPath=True) or []
+        )
+        for rel in relatives:
+            if not cmds.ls(rel, type="controlPoint"):
+                continue
+
+            if cmds.getAttr(f"{rel}.intermediateObject"):
+                continue
+
+            if not cmds.getAttr(f"{rel}.visibility"):
+                hidden_shape = rel
+                continue
+
+            skin_shape = rel
+            break
+
+    if not skin_shape:
+        if not hidden_shape:
+            return ""
+        skin_shape = hidden_shape
+
+    clusters: list[str] = cmds.ls(type="skinCluster")
+    for cluster in clusters:
+        geometries: list[str] = (
+            cmds.skinCluster(cluster, query=True, geometry=True) or []  # type: ignore
+        )
+        if not geometries:
+            continue
+
+        long_geometries: list[str] = cmds.ls(*geometries, long=True)
+        if skin_shape in long_geometries:
+            return cluster
+
+    return ""
+
+
+# TODO: Consider moving to amaterasu.base (e.g., dcc.skin).
+def unused_influences(skin_cluster: str) -> list[str]:
+    """Returns influences in the skinCluster that have no weights assigned.
+
+    Args:
+        skin_cluster (str): The skinCluster node name.
+
+    Returns:
+        list[str]: A list of unused influence node names.
+    """
+    influences: list[str] = (
+        cmds.skinCluster(skin_cluster, query=True, influence=True) or []  # type: ignore
+    )
+    weighted: set[str] = set(
+        cmds.skinCluster(skin_cluster, query=True, weightedInfluence=True) or []  # type: ignore
+    )
+    return [infl for infl in influences if infl not in weighted]
+
+
+# TODO: Consider moving to amaterasu.base (e.g., dcc.mesh or dcc.skin).
+def closest_vertex_ids(
+    src_geo: str,
+    dst_geo: str,
+    threshold: float,
+) -> list[str]:
+    """Returns destination vertices within a distance threshold of a source.
+
+    Args:
+        src_geo (str): The source mesh transform or shape node name.
+        dst_geo (str): The destination mesh transform or shape node name.
+        threshold (float): Maximum world-space distance to include a vertex.
+
+    Returns:
+        list[str]: Component names of destination vertices within threshold.
+    """
+    result: list[str] = []
+
+    src_dag: OpenMaya.MDagPath = to_dag_path(src_geo)
+    dst_dag: OpenMaya.MDagPath = to_dag_path(dst_geo)
+    src_mesh_dag: OpenMaya.MDagPath = to_shape_dag_path(src_dag)
+    dst_mesh_dag: OpenMaya.MDagPath = to_shape_dag_path(dst_dag)
+    dst_full_path: str = dst_dag.fullPathName()
+
+    world_matrix: OpenMaya.MMatrix = src_mesh_dag.inclusiveMatrix()
+    world_matrix_inv: OpenMaya.MMatrix = world_matrix.inverse()
+
+    dst_fn_mesh: OpenMaya.MFnMesh = OpenMaya.MFnMesh(dst_mesh_dag)
+    dst_points: OpenMaya.MPointArray = dst_fn_mesh.getPoints(
+        OpenMaya.MSpace.kWorld
+    )
+
+    intersector: OpenMaya.MMeshIntersector = OpenMaya.MMeshIntersector()
+    intersector.create(src_mesh_dag.node())
+
+    for i, point in enumerate(dst_points):  # type: ignore
+        point_in_src_local: OpenMaya.MPoint = point * world_matrix_inv
+        point_info: OpenMaya.MPointOnMesh = intersector.getClosestPoint(
+            point_in_src_local
+        )
+        closest_pt_local: OpenMaya.MPoint = OpenMaya.MPoint(point_info.point)
+        closest_pt_world: OpenMaya.MPoint = closest_pt_local * world_matrix
+        if point.distanceTo(closest_pt_world) < threshold:
+            result.append(f"{dst_full_path}.vtx[{i}]")
+
+    return result
+
+
+# TODO: Consider moving to amaterasu.base (e.g., dcc.skin).
+def _get_deformable_points(shape: str) -> list[str]:
+    """Returns flattened component names for a supported deformable shape.
+
+    Args:
+        shape (str): The shape node name.
+
+    Returns:
+        list[str]: Flattened list of component names, or an empty list if
+            unsupported.
+    """
+    object_type: str = cmds.objectType(shape)  # type: ignore
+    component_map: dict[str, str] = {
+        "mesh": f"{shape}.vtx[*]",
+        "nurbsSurface": f"{shape}.cv[*][*]",
+        "nurbsCurve": f"{shape}.cv[*]",
+        "lattice": f"{shape}.pt[*][*][*]",
+    }
+    pattern: str | None = component_map.get(object_type)
+    if not pattern:
+        return []
+
+    return cmds.ls(pattern, flatten=True)
+
+
+# TODO: Consider moving to amaterasu.base (e.g., dcc.skin).
+def _collect_target_influences(nodes: list[str]) -> list[str]:
+    """Collects unique influences from joints or skinned objects.
+
+    Args:
+        nodes (list[str]): Transform, shape, or joint node names.
+
+    Returns:
+        list[str]: Deduplicated list of resolved influence node names.
+    """
+    influences: list[str] = []
+    for node in nodes:
+        if cmds.nodeType(node) == "joint":
+            influences.append(node)
+            continue
+
+        skin_cluster: str = find_related_skin_cluster(node)
+        if skin_cluster:
+            bound: list[str] = (
+                cmds.skinCluster(skin_cluster, query=True, influence=True) or []  # type: ignore
+            )
+            influences.extend(bound)
+
+    return list(dict.fromkeys(influences))
+
+
+# TODO: Consider moving to amaterasu.base (e.g., dcc.skin).
+def _ensure_destination_skin_cluster(src_skin_cluster: str, dst: str) -> str:
+    """Ensures the destination node has a skinCluster with matching influences.
+
+    Creates a new skinCluster matching the source settings if none exists, and
+    adds any missing influences from the source skinCluster.
+
+    Args:
+        src_skin_cluster (str): The source skinCluster node name.
+        dst (str): The destination transform node name.
+
+    Returns:
+        str: The destination skinCluster node name, or an empty string if the
+            destination has no shape node.
+    """
+    shapes: list[str] = (
+        cmds.listRelatives(dst, shapes=True, noIntermediate=True, path=True)
+        or []
+    )
+    if not shapes:
+        return ""
+
+    src_influences: list[str] = (
+        cmds.skinCluster(src_skin_cluster, query=True, influence=True) or []  # type: ignore
+    )
+    dst_skin_cluster: str = find_related_skin_cluster(shapes[0])
+    if not dst_skin_cluster:
+        skinning_method: int = cmds.getAttr(f"{src_skin_cluster}.skm")
+        dropoff_rate: float = cmds.getAttr(f"{src_skin_cluster}.dr")
+        maintain_max_influences: int = cmds.getAttr(f"{src_skin_cluster}.mmi")
+        max_influences: int = cmds.getAttr(f"{src_skin_cluster}.mi")
+        normalize_weights: int = cmds.getAttr(f"{src_skin_cluster}.nw")
+
+        temp: list[str] = cmds.skinCluster(
+            dst,  # type: ignore
+            src_influences,  # type: ignore
+            obeyMaxInfluences=maintain_max_influences,  # type: ignore
+            maximumInfluences=max_influences,
+            dropoffRate=dropoff_rate,
+            skinMethod=skinning_method,
+            normalizeWeights=normalize_weights,
+            toSelectedBones=True,
+        )
+        dst_skin_cluster = temp[0]
+
+    dst_influences: list[str] = (
+        cmds.skinCluster(dst_skin_cluster, query=True, influence=True) or []  # type: ignore
+    )
+    src_long: set[str] = (
+        set(cmds.ls(*src_influences, long=True)) if src_influences else set()
+    )
+    dst_long: set[str] = (
+        set(cmds.ls(*dst_influences, long=True)) if dst_influences else set()
+    )
+    diff_influences: list[str] = list(src_long - dst_long)
+    if diff_influences:
+        cmds.skinCluster(
+            dst_skin_cluster,
+            edit=True,
+            dropoffRate=4.0,
+            useGeometry=True,
+            polySmoothness=0,
+            nurbsSamples=10,
+            lockWeights=False,
+            weight=0.0,
+            addInfluence=diff_influences,
+        )
+
+    return dst_skin_cluster
+
+
+# TODO: Consider moving to amaterasu.base (e.g., dcc.skin).
+def set_influences_locked(
+    locked: bool,
+    nodes: list[str] | None = None,
+) -> None:
+    """Sets the lockInfluenceWeights attribute on target or all scene joints.
+
+    When nodes are provided, locks or unlocks selected joints and influences
+    bound to selected skinned objects. When None, applies to all scene joints.
+
+    Args:
+        locked (bool): True to lock influence weights, False to unlock.
+        nodes (list[str] | None, optional): Target joints or skinned objects.
+            Defaults to None (all scene joints).
+    """
+    if nodes:
+        targets: list[str] = _collect_target_influences(nodes)
+        if not targets:
+            _logger.warning("No joints or skinned objects found in selection.")
+            return
+    else:
+        targets = cmds.ls(type="joint")
+
+    for target in targets:
+        plug: str = f"{target}.lockInfluenceWeights"
+        if cmds.objExists(plug):
+            cmds.setAttr(plug, locked)
+
+
+# TODO: Consider moving to amaterasu.base (e.g., dcc.skin).
+def select_bound_influences(nodes: list[str]) -> list[str]:
+    """Selects all influences bound to the specified skinned objects.
+
+    Args:
+        nodes (list[str]): Transform or shape node names.
+
+    Returns:
+        list[str]: The list of selected influence node names.
+    """
+    influences: list[str] = []
+    for node in nodes:
+        skin_cluster: str = find_related_skin_cluster(node)
+        if not skin_cluster:
+            continue
+
+        bound: list[str] = (
+            cmds.skinCluster(skin_cluster, query=True, influence=True) or []  # type: ignore
+        )
+        influences.extend(bound)
+
+    unique_influences: list[str] = list(dict.fromkeys(influences))
+    if not unique_influences:
+        _logger.warning("No bound influences found for selection.")
+        return []
+
+    cmds.select(*unique_influences, replace=True)
+    return unique_influences
+
+
+# TODO: Consider moving to amaterasu.base (e.g., dcc.skin).
+def go_to_bind_pose(nodes: list[str]) -> bool:
+    """Restores the bind pose for joints or skinned objects.
+
+    Args:
+        nodes (list[str]): Joint or skinned object node names.
+
+    Returns:
+        bool: True if the bind pose was restored, False otherwise.
+    """
+    target_influences: list[str] = _collect_target_influences(nodes)
+    if not target_influences:
+        _logger.error("No joints or skinned objects found in selection.")
+        return False
+
+    try:
+        cmds.dagPose(*target_influences, restore=True, g=True, bindPose=True)
+
+    except RuntimeError as exc:
+        _logger.error("Failed to restore bind pose: %s", exc)
+        return False
+
+    return True
+
+
+def _sanitize_filename(node: str) -> str:
+    """Converts a Maya node path into a filesystem-safe base filename.
+
+    Args:
+        node (str): The DAG path or node name.
+
+    Returns:
+        str: A sanitized filename without hierarchy or namespace separators.
+    """
+    return node.split("|")[-1].replace(":", "_")
+
+
 def import_export_dir() -> str:
-    '''Return import and export directry.'''
-    project_dir: str = cmds.workspace(query=True, rootDirectory=True)
-    directory: str = os.path.abspath(os.path.join(project_dir, 'data'))
-    return directory
+    """Returns the default data directory for importing and exporting weights.
+
+    Returns:
+        str: The absolute path to the current workspace's data directory.
+    """
+    project_dir: str = dcc.project.get_workspace()
+    return os.path.abspath(os.path.join(project_dir, "data"))
+
+
+def select_masked_transfer_vertices(
+    srcs: list[str],
+    dst: str,
+    threshold: float,
+) -> list[str]:
+    """Selects destination vertices that fall within the proximity threshold.
+
+    Args:
+        srcs (list[str]): Source transform node names.
+        dst (str): The destination transform node name.
+        threshold (float): Maximum world-space distance to include a vertex.
+
+    Returns:
+        list[str]: Selected destination vertex component names.
+    """
+    dst_shapes: list[str] = (
+        cmds.listRelatives(dst, shapes=True, noIntermediate=True, path=True)
+        or []
+    )
+    if not dst_shapes:
+        _logger.error("Destination object has no shape node: %s", dst)
+        return []
+
+    matched_vertices: list[str] = []
+    for src in srcs:
+        src_shapes: list[str] = (
+            cmds.listRelatives(src, shapes=True, noIntermediate=True, path=True)
+            or []
+        )
+        if not src_shapes:
+            continue
+
+        matched_vertices.extend(closest_vertex_ids(src, dst, threshold))
+
+    unique_vertices: list[str] = list(dict.fromkeys(matched_vertices))
+    if not unique_vertices:
+        cmds.select(clear=True)
+        _logger.info("No vertices within threshold: %s", dst)
+        return []
+
+    cmds.select(*unique_vertices, replace=True)
+    _logger.info("Selected %d target vertex(es).", len(unique_vertices))
+    return unique_vertices
 
 
 def transfer_skin_weight(src: str, dsts: list[str]) -> bool:
-    '''Transfer skin weight'''
-    shapes: list[str] = cmds.listRelatives(src, shapes=True, path=True) or []
+    """Transfers skin weights from a source object to destination objects.
+
+    Args:
+        src (str): The source skinned transform node name.
+        dsts (list[str]): Destination transform node names.
+
+    Returns:
+        bool: True if the transfer succeeded, False otherwise.
+    """
+    shapes: list[str] = (
+        cmds.listRelatives(src, shapes=True, noIntermediate=True, path=True)
+        or []
+    )
     if not shapes:
         return False
 
-    src_skin_cluster: str = utility.find_related_skin_cluster(shapes[0])
+    src_skin_cluster: str = find_related_skin_cluster(shapes[0])
     if not src_skin_cluster:
-        _logger.error('Must select a destination surface with a skin.')
+        _logger.error("Source object has no skinCluster: %s", src)
         return False
 
-    skinning_method: int = cmds.getAttr(f'{src_skin_cluster}.skm')
-    dropoff_rate: float = cmds.getAttr(f'{src_skin_cluster}.dr')
-    maintain_max_influences: int = cmds.getAttr(f'{src_skin_cluster}.mmi')
-    max_influences: int = cmds.getAttr(f'{src_skin_cluster}.mi')
-    normalize_weights: bool = cmds.getAttr(f'{src_skin_cluster}.nw')
-    src_influences: list[str] = cmds.skinCluster(
-        src_skin_cluster, query=True, influence=True
-    )
-
     for dst in dsts:
-        shapes = cmds.listRelatives(dst, shapes=True, path=True) or []
-        if not shapes:
-            continue
-
-        dst_skin_cluster: str = utility.find_related_skin_cluster(shapes[0])
+        dst_skin_cluster: str = _ensure_destination_skin_cluster(
+            src_skin_cluster, dst
+        )
         if not dst_skin_cluster:
-            temp: list[str] = cmds.skinCluster(
-                dst,
-                src_influences,
-                obeyMaxInfluences=maintain_max_influences,
-                maximumInfluences=max_influences,
-                dropoffRate=dropoff_rate,
-                skinMethod=skinning_method,
-                normalizeWeights=normalize_weights,
-                toSelectedBones=True,
-            )
-            dst_skin_cluster = temp[0]
-
-        dst_influences: list[str] = cmds.skinCluster(
-            dst_skin_cluster, query=True, influence=True
-        )
-        src_influences = cmds.ls(src_influences, long=True)
-        dst_influences = cmds.ls(dst_influences, long=True)
-        diff_influences: list[str] = list(
-            set(src_influences) - set(dst_influences)
-        )
-        if diff_influences:
-            cmds.skinCluster(
-                dst_skin_cluster,
-                edit=True,
-                dropoffRate=4.0,
-                useGeometry=True,
-                polySmoothness=0,
-                nurbsSamples=10,
-                lockWeights=True,
-                weight=0.0,
-                addInfluence=diff_influences,
-            )
+            continue
 
         cmds.copySkinWeights(
             sourceSkin=src_skin_cluster,
             destinationSkin=dst_skin_cluster,
-            surfaceAssociation='closestPoint',
-            influenceAssociation=['name', 'closestJoint', 'oneToOne'],
+            surfaceAssociation="closestPoint",
+            influenceAssociation=["name", "closestJoint", "oneToOne"],
             normalize=True,
             noMirror=True,
         )
-
-        _logger.info('Transfer skin weight : %s > %s', src, dst)
+        _logger.info("Transferred skin weights: %s -> %s", src, dst)
 
     return True
 
 
 def masked_transfer_skin_weight(
-    srcs: list[str], dst: str, threshold: float
+    srcs: list[str],
+    dst: str,
+    threshold: float,
 ) -> bool:
-    '''Masked Transfer skin weight'''
-    selection: list[str] = cmds.ls(selection=True)
-    result: list[str] = []
+    """Transfers skin weights only to vertices within a proximity threshold.
 
-    shapes: list[str] = cmds.listRelatives(dst, shapes=True, path=True) or []
-    if not shapes:
+    Uses component selection without sourceSkin/destinationSkin flags so Maya
+    restricts copySkinWeights strictly to the masked destination vertices.
+
+    Args:
+        srcs (list[str]): Source skinned transform node names.
+        dst (str): The destination transform node name.
+        threshold (float): Maximum distance from a source surface to include
+            a destination vertex.
+
+    Returns:
+        bool: True if processing completed, False if the destination is invalid.
+    """
+    original_selection: list[str] = cmds.ls(selection=True)
+
+    dst_shapes: list[str] = (
+        cmds.listRelatives(dst, shapes=True, noIntermediate=True, path=True)
+        or []
+    )
+    if not dst_shapes:
         return False
-
-    dst_skin_cluster: str = utility.find_related_skin_cluster(shapes[0])
 
     cmds.select(clear=True)
     for src in srcs:
-        shapes = cmds.listRelatives(src, shapes=True, path=True) or []
-        if not shapes:
+        src_shapes: list[str] = (
+            cmds.listRelatives(src, shapes=True, noIntermediate=True, path=True)
+            or []
+        )
+        if not src_shapes:
             continue
 
-        src_skin_cluster: str = utility.find_related_skin_cluster(shapes[0])
-        skinning_method: int = cmds.getAttr(f'{src_skin_cluster}.skm')
-        dropoff_rate: float = cmds.getAttr(f'{src_skin_cluster}.dr')
-        maintain_max_influences: int = cmds.getAttr(f'{src_skin_cluster}.mmi')
-        max_influences: int = cmds.getAttr(f'{src_skin_cluster}.mi')
-        normalize_weights: bool = cmds.getAttr(f'{src_skin_cluster}.nw')
-        src_influences: list[str] = cmds.skinCluster(
-            src_skin_cluster, query=True, influence=True
+        src_skin_cluster: str = find_related_skin_cluster(src_shapes[0])
+        if not src_skin_cluster:
+            _logger.warning("Source object has no skinCluster: %s", src)
+            continue
+
+        masked_vertices: list[str] = closest_vertex_ids(src, dst, threshold)
+        if not masked_vertices:
+            _logger.info("No vertices within threshold: %s -> %s", src, dst)
+            continue
+
+        dst_skin_cluster: str = _ensure_destination_skin_cluster(
+            src_skin_cluster, dst
         )
         if not dst_skin_cluster:
-            temp: list[str] = cmds.skinCluster(
-                dst,
-                src_influences,
-                obeyMaxInfluences=maintain_max_influences,
-                maximumInfluences=max_influences,
-                dropoffRate=dropoff_rate,
-                skinMethod=skinning_method,
-                normalizeWeights=normalize_weights,
-                toSelectedBones=True,
-            )
-            dst_skin_cluster = temp[0]
+            continue
 
-        dst_influences: list[str] = cmds.skinCluster(
-            dst_skin_cluster, query=True, influence=True
-        )
-        src_influences = cmds.ls(src_influences, long=True)
-        dst_influences = cmds.ls(dst_influences, long=True)
-        diff_influences: list[str] = list(
-            set(src_influences) - set(dst_influences)
-        )
-        if diff_influences:
-            cmds.skinCluster(
-                dst_skin_cluster,
-                edit=True,
-                dropoffRate=4.0,
-                useGeometry=True,
-                polySmoothness=0,
-                nurbsSamples=10,
-                lockWeights=True,
-                weight=0.0,
-                addInfluence=diff_influences,
-            )
-
-        masked_vertices: list[str] = utility.closest_vertex_ids(
-            src, dst, threshold
-        )
-        if masked_vertices:
-            cmds.select(*masked_vertices, replace=True)
-            result.extend(masked_vertices)
-
+        cmds.select(src, *masked_vertices, replace=True)
         cmds.copySkinWeights(
-            sourceSkin=src_skin_cluster,
-            destinationSkin=dst_skin_cluster,
-            surfaceAssociation='closestPoint',
-            influenceAssociation=['name', 'closestJoint', 'oneToOne'],
+            surfaceAssociation="closestPoint",
+            influenceAssociation=["name", "closestJoint", "oneToOne"],
             normalize=True,
             noMirror=True,
         )
+        _logger.info("Masked transfer skin weights: %s -> %s", src, dst)
 
-        _logger.info('Masked transfer skin weight : %s > %s', src, dst)
+    if original_selection:
+        cmds.select(*original_selection, replace=True)
 
-    if selection:
-        cmds.select(*selection)
-
-    if result:
-        cmds.select(*result)
+    else:
+        cmds.select(clear=True)
 
     return True
 
 
 def mirror_skin_weight(
-    src: str, dst: str, across: int, direction: bool
+    src: str,
+    dst: str,
+    across: int,
+    direction: bool,
 ) -> bool:
-    '''Mirror Skin Weight'''
-    shapes: list[str] = cmds.listRelatives(src, shapes=True, path=True) or []
-    if not shapes:
+    """Mirrors skin weights from a source object to a destination object.
+
+    Args:
+        src (str): The source skinned transform node name.
+        dst (str): The destination skinned transform node name.
+        across (int): The mirror plane index (0: XY, 1: YZ, 2: XZ).
+        direction (bool): True to mirror from positive to negative, False for
+            negative to positive.
+
+    Returns:
+        bool: True if mirroring succeeded, False otherwise.
+    """
+    src_shapes: list[str] = (
+        cmds.listRelatives(src, shapes=True, noIntermediate=True, path=True)
+        or []
+    )
+    if not src_shapes:
         return False
 
-    src_skin_cluster: str = utility.find_related_skin_cluster(shapes[0])
+    src_skin_cluster: str = find_related_skin_cluster(src_shapes[0])
     if not src_skin_cluster:
-        _logger.error('Must select a destination surface with a skin.')
+        _logger.error("Source object has no skinCluster: %s", src)
         return False
 
-    shapes = cmds.listRelatives(dst, shapes=True, path=True) or []
-    if not shapes:
+    dst_shapes: list[str] = (
+        cmds.listRelatives(dst, shapes=True, noIntermediate=True, path=True)
+        or []
+    )
+    if not dst_shapes:
         return False
 
-    dst_skin_cluster: str = utility.find_related_skin_cluster(shapes[0])
+    dst_skin_cluster: str = find_related_skin_cluster(dst_shapes[0])
     if not dst_skin_cluster:
-        _logger.error('Must select a destination surface with a skin.')
+        _logger.error("Destination object has no skinCluster: %s", dst)
         return False
 
     cmds.copySkinWeights(
         sourceSkin=src_skin_cluster,
         destinationSkin=dst_skin_cluster,
-        mirrorMode=('XY', 'YZ', 'XZ')[across],
+        mirrorMode=MIRROR_MODES[across],
         mirrorInverse=(not direction),
-        influenceAssociation='oneToOne',
+        influenceAssociation=["label", "closestJoint", "oneToOne"],
         normalize=True,
         noMirror=False,
     )
-
-    _logger.info('Mirror skin weight %s > %s', src, dst)
+    _logger.info("Mirrored skin weights: %s -> %s", src, dst)
     return True
 
 
 def remove_unused_influences(nodes: list[str]) -> None:
-    '''Remove Unused Influences'''
+    """Removes unused influences from the skinClusters of the specified nodes.
+
+    Args:
+        nodes (list[str]): Transform node names to clean up.
+    """
+    removed: bool = False
     for node in nodes:
-        skin_cluster: str = utility.find_related_skin_cluster(node)
+        skin_cluster: str = find_related_skin_cluster(node)
         if not skin_cluster:
             continue
 
-        remove_infls: list[str] = utility.unused_influences(skin_cluster)
-        if not remove_infls:
+        unused: list[str] = unused_influences(skin_cluster)
+        if not unused:
             continue
 
-        cmds.skinCluster(skin_cluster, edit=True, removeInfluence=remove_infls)
+        removed = True
+        cmds.skinCluster(skin_cluster, edit=True, removeInfluence=unused)
+        _logger.info("Removed unused influences: %s (%s)", skin_cluster, node)
+
+    if removed:
         cmds.flushUndo()
-        _logger.info('Remove unused influences : %s / %s', skin_cluster, node)
 
 
-def import_file(node: str, filename: str) -> bool:
-    '''Import skin weight data.'''
+def import_skin_weights(node: str, filename: str) -> bool:
+    """Imports skin weight data from a JSON file onto the specified node.
+
+    Args:
+        node (str): The destination transform node name.
+        filename (str): The path to the skin weight data (.swd) file.
+
+    Returns:
+        bool: True if the import succeeded, False otherwise.
+    """
     try:
-        with open(filename, 'r', encoding='utf-8') as f:
-            data = json.load(f)
+        with open(filename, "r", encoding="utf-8") as file_obj:
+            data: dict[str, Any] = json.load(file_obj)
 
-    except IOError:
-        _logger.error('Failed to read file : %s', filename)
+    except (OSError, json.JSONDecodeError):
+        _logger.error("Failed to read file: %s", filename)
         return False
 
-    skin_cluster_data: dict[str, Any] = data['skinCluster']
-    joints: list[str] = data['joints']
-    weight_data: list[float] = data['weight']
+    skin_cluster_data: dict[str, Any] = data["skinCluster"]
+    joints: list[str] = data["joints"]
+    weight_data: list[list[float]] = data["weight"]
 
-    shapes: list[str] = cmds.listRelatives(node, shapes=True, path=True) or []
+    shapes: list[str] = (
+        cmds.listRelatives(node, shapes=True, noIntermediate=True, path=True)
+        or []
+    )
     if not shapes:
-        _logger.error('Failed to get shape node.')
+        _logger.error("Failed to find shape node: %s", node)
         return False
 
-    points: list[str] = []
-    object_type: str = cmds.objectType(shapes[0])
-    if object_type == 'mesh':
-        points = cmds.ls(f'{shapes[0]}.vtx[*]', flatten=True)
-
-    elif object_type == 'nurbsSurface':
-        points = cmds.ls(f'{shapes[0]}.cv[*][*]', flatten=True)
-
-    elif object_type == 'nurbsCurve':
-        points = cmds.ls(f'{shapes[0]}.cv[*]', flatten=True)
-
-    elif object_type == 'lattice':
-        points = cmds.ls(f'{shapes[0]}.pt[*][*][*]', flatten=True)
-
+    points: list[str] = _get_deformable_points(shapes[0])
     if not points:
-        _logger.error('This node is not supported : %s', node)
+        _logger.error("Unsupported object type: %s", node)
+        return False
+
+    if len(points) != len(weight_data):
+        _logger.error(
+            "Point count mismatch for %s (expected %d, got %d).",
+            node,
+            len(weight_data),
+            len(points),
+        )
         return False
 
     for joint in joints:
         if not cmds.objExists(joint):
-            _logger.error('Joint does not exists : %s', joint)
+            _logger.error("Joint does not exist: %s", joint)
             return False
 
-    skin_cluster: str = utility.find_related_skin_cluster(shapes[0])
+    skin_cluster: str = find_related_skin_cluster(shapes[0])
     if not skin_cluster:
         temp: list[str] = cmds.skinCluster(
-            node,
-            joints,
-            obeyMaxInfluences=skin_cluster_data['maintainMaxInfluences'],
-            maximumInfluences=skin_cluster_data['maxInfluences'],
-            dropoffRate=skin_cluster_data['dropoffRate'],
-            skinMethod=skin_cluster_data['skinningMethod'],
-            normalizeWeights=skin_cluster_data['normalizeWeights'],
+            node,  # type: ignore
+            joints,  # type: ignore
+            obeyMaxInfluences=skin_cluster_data["maintainMaxInfluences"],
+            maximumInfluences=skin_cluster_data["maxInfluences"],
+            dropoffRate=skin_cluster_data["dropoffRate"],
+            skinMethod=skin_cluster_data["skinningMethod"],
+            normalizeWeights=skin_cluster_data["normalizeWeights"],
             toSelectedBones=True,
         )
         skin_cluster = temp[0]
 
-    cmds.setAttr(f'{skin_cluster}.nw', 0)
-    cmds.setAttr(f'{skin_cluster}.envelope', 0)
-    for i, point in enumerate(points):
-        cmds.skinPercent(
-            skin_cluster,
-            point,
-            relative=False,
-            transformValue=zip(joints, weight_data[i]),
+    else:
+        temp = cmds.skinCluster(skin_cluster, query=True, influence=True) or []  # type: ignore
+        existing: set[str] = (
+            set(cmds.ls(*temp, long=True) or []) if temp else set()
+        )
+        required: set[str] = (
+            set(cmds.ls(*joints, long=True)) if joints else set()
+        )
+        missing: list[str] = list(required - existing)
+        if missing:
+            cmds.skinCluster(
+                skin_cluster,
+                edit=True,
+                lockWeights=False,
+                weight=0.0,
+                addInfluence=missing,
+            )
+
+    all_influences: list[str] = (
+        cmds.skinCluster(skin_cluster, query=True, influence=True) or []  # type: ignore
+    )
+    locked_attrs: list[str] = []
+    for infl in all_influences:
+        lock_attr: str = f"{infl}.lockInfluenceWeights"
+        if cmds.objExists(lock_attr) and cmds.getAttr(lock_attr):
+            locked_attrs.append(lock_attr)
+            cmds.setAttr(lock_attr, False)
+
+    cmds.setAttr(f"{skin_cluster}.nw", 0)
+    cmds.setAttr(f"{skin_cluster}.envelope", 0)
+    try:
+        for point, weights in zip(points, weight_data):
+            cmds.skinPercent(
+                skin_cluster,
+                point,
+                relative=False,
+                transformValue=list(zip(joints, weights)),
+            )
+    finally:
+        for lock_attr in locked_attrs:
+            cmds.setAttr(lock_attr, True)
+
+        cmds.setAttr(f"{skin_cluster}.envelope", 1)
+        cmds.setAttr(
+            f"{skin_cluster}.nw", skin_cluster_data["normalizeWeights"]
         )
 
-    cmds.setAttr(f'{skin_cluster}.envelope', 1)
-    cmds.setAttr(f'{skin_cluster}.nw', skin_cluster_data['normalizeWeights'])
     return True
 
 
-def export_file(node: str, filename: str) -> bool:
-    '''Export skin weight data.'''
-    shapes: list[str] = cmds.listRelatives(node, shapes=True, path=True) or []
+def export_skin_weights(node: str, filename: str) -> bool:
+    """Exports skin weight data from the specified node to a JSON file.
+
+    Args:
+        node (str): The source skinned transform node name.
+        filename (str): The output file path (.swd).
+
+    Returns:
+        bool: True if the export succeeded, False otherwise.
+    """
+    shapes: list[str] = (
+        cmds.listRelatives(node, shapes=True, noIntermediate=True, path=True)
+        or []
+    )
     if not shapes:
-        _logger.error('Failed to get shape node : %s', node)
+        _logger.error("Failed to find shape node: %s", node)
         return False
 
-    skin_cluster: str = utility.find_related_skin_cluster(shapes[0])
+    skin_cluster: str = find_related_skin_cluster(shapes[0])
     if not skin_cluster:
-        _logger.error('Could not find skin cluster : %s', node)
+        _logger.error("Could not find skinCluster: %s", node)
         return False
 
-    skin_cluster_data: dict[str, Any] = {}
-    skin_cluster_data['skinningMethod'] = cmds.getAttr(f'{skin_cluster}.skm')
-    skin_cluster_data['dropoffRate'] = cmds.getAttr(f'{skin_cluster}.dr')
-    skin_cluster_data['maintainMaxInfluences'] = cmds.getAttr(
-        f'{skin_cluster}.mmi'
+    skin_cluster_data: dict[str, Any] = {
+        "skinningMethod": cmds.getAttr(f"{skin_cluster}.skm"),
+        "dropoffRate": cmds.getAttr(f"{skin_cluster}.dr"),
+        "maintainMaxInfluences": cmds.getAttr(f"{skin_cluster}.mmi"),
+        "maxInfluences": cmds.getAttr(f"{skin_cluster}.mi"),
+        "bindMethod": cmds.getAttr(f"{skin_cluster}.bm"),
+        "normalizeWeights": cmds.getAttr(f"{skin_cluster}.nw"),
+    }
+
+    joints: list[str] = (
+        cmds.skinCluster(skin_cluster, query=True, influence=True) or []  # type: ignore
     )
-    skin_cluster_data['maxInfluences'] = cmds.getAttr(f'{skin_cluster}.mi')
-    skin_cluster_data['bindMethod'] = cmds.getAttr(f'{skin_cluster}.bm')
-    skin_cluster_data['normalizeWeights'] = cmds.getAttr(f'{skin_cluster}.nw')
-
-    joints: list[str] = cmds.skinCluster(
-        skin_cluster, query=True, influence=True
-    )
-    points: list[str] = []
-    object_type: str = cmds.objectType(shapes[0])
-    if object_type == 'mesh':
-        points = cmds.ls(f'{shapes[0]}.vtx[*]', flatten=True)
-
-    elif object_type == 'nurbsSurface':
-        points = cmds.ls(f'{shapes[0]}.cv[*][*]', flatten=True)
-
-    elif object_type == 'nurbsCurve':
-        points = cmds.ls(f'{shapes[0]}.cv[*]', flatten=True)
-
-    elif object_type == 'lattice':
-        points = cmds.ls(f'{shapes[0]}.pt[*][*][*]', flatten=True)
-
+    points: list[str] = _get_deformable_points(shapes[0])
     if not points:
-        _logger.error('This node can not export file : %s', node)
+        _logger.error("Unsupported object type for export: %s", node)
         return False
 
-    weight_data: list[float] = []
-    position_data: list[float] = []
+    weight_data: list[list[float]] = []
+    position_data: list[list[float]] = []
     for point in points:
-        weight_data.append(
-            cmds.skinPercent(skin_cluster, point, query=True, value=True)
-        )
-        position_data.append(cmds.pointPosition(point, world=True))
+        data: list[float] = cmds.skinPercent(
+            skin_cluster, point, query=True, value=True
+        )  # type: ignore
+        weight_data.append(data)
 
-    write_data: dict[str, Any] = {}
-    write_data['skinCluster'] = skin_cluster_data
-    write_data['joints'] = joints
-    write_data['weight'] = weight_data
-    write_data['position'] = position_data
+        position: list[float] = cmds.pointPosition(point, world=True)
+        position_data.append(position)
+
+    write_data: dict[str, Any] = {
+        "skinCluster": skin_cluster_data,
+        "joints": joints,
+        "weight": weight_data,
+        "position": position_data,
+    }
 
     try:
-        with open(filename, 'w', encoding='utf-8') as fw:
-            json.dump(write_data, fw, indent=4)
+        with open(filename, "w", encoding="utf-8") as file_obj:
+            json.dump(write_data, file_obj, indent=4)
 
-    except IOError:
-        _logger.error('Failed to write file : %s', filename)
+    except OSError:
+        _logger.error("Failed to write file: %s", filename)
         return False
 
     return True
 
 
-def main(unique_id: str = '') -> None:
-    '''Show window.'''
+def main(unique_id: str = "") -> None:
+    """Initializes and displays the main application window.
+
+    Args:
+        unique_id (str, optional): A unique identifier for restoring
+            window states. Defaults to "".
+    """
     window: MainWindow = MainWindow(unique_id=unique_id)
     window.show()
