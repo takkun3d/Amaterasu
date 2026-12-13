@@ -319,6 +319,73 @@ class RoundSkinWeightWidget(QtWidgets.QWidget):
         self.__decimals.setValue(value)
 
 
+class ReplaceInfluenceWidget(QtWidgets.QWidget):
+    """Widget for replacing or merging skin weights between influences.
+
+    Attributes:
+        apply_requested (QtCore.Signal): Emitted when the replace button is
+            clicked.
+    """
+
+    apply_requested: QtCore.Signal = QtCore.Signal()
+
+    def __init__(
+        self,
+        parent: QtWidgets.QWidget | None = None,
+        flag: QtCore.Qt.WindowType = QtCore.Qt.WindowType.Widget,
+    ) -> None:
+        """Initializes the replace influence widget.
+
+        Args:
+            parent (QtWidgets.QWidget | None, optional): The parent widget.
+                Defaults to None.
+            flag (QtCore.Qt.WindowType, optional): The Qt window flags.
+                Defaults to Widget.
+        """
+        super().__init__(parent, flag)
+
+        main_layout: QtWidgets.QVBoxLayout = QtWidgets.QVBoxLayout(self)
+        main_layout.setContentsMargins(0, 0, 0, 0)
+
+        form_layout: widgets.FormLayout = widgets.FormLayout(self)
+        form_layout.setContentsMargins(0, 0, 0, 0)
+        main_layout.addLayout(form_layout)
+
+        self.__sources: widgets.NodePicker = widgets.NodePicker(
+            self, multi_select=True
+        )
+        form_layout.addRow(widgets.FormLabel("Source"), self.__sources)
+
+        self.__destinations: widgets.NodePicker = widgets.NodePicker(
+            self, multi_select=True
+        )
+        form_layout.addRow(
+            widgets.FormLabel("Destination"), self.__destinations
+        )
+
+        button: QtWidgets.QPushButton = QtWidgets.QPushButton(
+            "Replace Influences", self
+        )
+        button.clicked.connect(self.apply_requested.emit)
+        main_layout.addWidget(button)
+
+    def sources(self) -> list[str]:
+        """Returns the registered source influence node names.
+
+        Returns:
+            list[str]: Source influence node names.
+        """
+        return self.__sources.text_as_list()
+
+    def destinations(self) -> list[str]:
+        """Returns the registered destination influence node names.
+
+        Returns:
+            list[str]: Destination influence node names.
+        """
+        return self.__destinations.text_as_list()
+
+
 class LimitMaxInfluencesWidget(QtWidgets.QWidget):
     """Widget for clamping skin weights to a maximum number of influences.
 
@@ -839,6 +906,7 @@ class MainWindow(framework.ToolWindow[Settings]):
         self.__mirror_skin_weight: MirrorSkinWeightWidget
         self.__round_skin_weight: RoundSkinWeightWidget
         self.__limit_max_influences: LimitMaxInfluencesWidget
+        self.__replace_influence: ReplaceInfluenceWidget
 
     def create_ui(self, parent: QtWidgets.QWidget) -> None:
         """Creates the tool-specific user interface elements.
@@ -883,6 +951,14 @@ class MainWindow(framework.ToolWindow[Settings]):
             self.preview_exceeding_influences
         )
         layout.addWidget(self.__limit_max_influences)
+
+        layout.addWidget(widgets.HorizontalLine(parent))
+
+        self.__replace_influence = ReplaceInfluenceWidget(parent)
+        self.__replace_influence.apply_requested.connect(
+            self.apply_replace_influences
+        )
+        layout.addWidget(self.__replace_influence)
         layout.addStretch(True)
 
         settings: Settings = self.tool_settings()
@@ -1056,6 +1132,30 @@ class MainWindow(framework.ToolWindow[Settings]):
             else settings.max_influences.value()
         )
         limit_max_influences(selection, limit)
+
+    @dcc.undo
+    def apply_replace_influences(self) -> None:
+        """Validates inputs and replaces influence weights on selection."""
+        self.save_settings()
+
+        sources: list[str] = self.__replace_influence.sources()
+        if not sources:
+            _logger.error("Specify at least one source influence.")
+            return
+
+        destinations: list[str] = self.__replace_influence.destinations()
+        if not destinations:
+            _logger.error("Specify at least one destination influence.")
+            return
+
+        selection: list[str] = cmds.ls(selection=True, flatten=True)
+        if not selection:
+            _logger.error(
+                "Select at least one skinned object or component to replace."
+            )
+            return
+
+        replace_influences(selection, sources, destinations)
 
 
 # TODO: Consider moving to amaterasu.base (e.g., dcc.node or dcc.openmaya). ???
@@ -2044,6 +2144,269 @@ def limit_max_influences(
             limit,
             shape,
         )
+
+    return processed
+
+
+# TODO: Consider moving to amaterasu.base (e.g., dcc.skin).
+def _resolve_influence_pairs(
+    sources: list[str],
+    destinations: list[str],
+) -> list[tuple[str, str]]:
+    """Resolves and validates source-to-destination influence pairs.
+
+    Supports one-to-one, many-to-one (merge), and equal-length paired
+    replacement mappings.
+
+    Args:
+        sources (list[str]): Source influence node names.
+        destinations (list[str]): Destination influence node names.
+
+    Returns:
+        list[tuple[str, str]]: Deduplicated list of (source_long, dst_long)
+            influence pairs, or an empty list if validation fails.
+    """
+    if not sources or not destinations:
+        _logger.error("Both source and destination influences are required.")
+        return []
+
+    if len(destinations) != 1 and len(sources) != len(destinations):
+        _logger.error(
+            "Source and destination counts must match, "
+            "or specify a single destination."
+        )
+        return []
+
+    resolved_sources: list[str] = []
+    for node in sources:
+        matches: list[str] = (
+            cmds.ls(node, long=True) or [] if "." not in node else []
+        )
+        if len(matches) != 1:
+            _logger.error("Source influence is missing or not unique: %s", node)
+            return []
+        resolved_sources.append(matches[0])
+
+    resolved_destinations: list[str] = []
+    for node in destinations:
+        matches = cmds.ls(node, long=True) or [] if "." not in node else []
+        if len(matches) != 1:
+            _logger.error(
+                "Destination influence is missing or not unique: %s", node
+            )
+            return []
+        resolved_destinations.append(matches[0])
+
+    raw_pairs: list[tuple[str, str]] = (
+        [(src, resolved_destinations[0]) for src in resolved_sources]
+        if len(resolved_destinations) == 1
+        else list(zip(resolved_sources, resolved_destinations))
+    )
+
+    seen_sources: dict[str, str] = {}
+    pairs: list[tuple[str, str]] = []
+    for src, dst in raw_pairs:
+        if src == dst:
+            continue
+
+        if src in seen_sources:
+            if seen_sources[src] != dst:
+                _logger.error(
+                    "Duplicate source influence mapped to multiple targets: %s",
+                    src,
+                )
+                return []
+            continue
+
+        seen_sources[src] = dst
+        pairs.append((src, dst))
+
+    if not pairs:
+        _logger.warning("No valid influence pairs to replace.")
+        return []
+
+    return pairs
+
+
+# TODO: Consider moving to amaterasu.base (e.g., dcc.skin).
+def replace_influences(
+    nodes: list[str],
+    sources: list[str],
+    destinations: list[str],
+) -> bool:
+    """Replaces or merges skin weights from source to destination influences.
+
+    Supports full object and component selections. Automatically adds missing
+    destination influences to affected skinClusters, temporarily unlocks
+    involved influences during transfer, and leaves source influences at zero
+    weight without removing them.
+
+    Args:
+        nodes (list[str]): Selected transform, shape, or component names.
+        sources (list[str]): Source influence node names.
+        destinations (list[str]): Destination influence node names.
+
+    Returns:
+        bool: True if at least one point was updated, False otherwise.
+    """
+    pairs: list[tuple[str, str]] = _resolve_influence_pairs(
+        sources, destinations
+    )
+    if not pairs:
+        return False
+
+    points_by_shape: dict[str, list[str]] = _collect_points_by_shape(nodes)
+    if not points_by_shape:
+        _logger.error("No deformable objects or components found.")
+        return False
+
+    processed: bool = False
+    added_any_influence: bool = False
+
+    for shape, points in points_by_shape.items():
+        skin_cluster: str = find_related_skin_cluster(shape)
+        if not skin_cluster:
+            _logger.warning("Could not find skinCluster: %s", shape)
+            continue
+
+        old_influences: list[str] = (
+            cmds.skinCluster(skin_cluster, query=True, influence=True) or []  # type: ignore
+        )
+        if not old_influences:
+            continue
+
+        old_longs: list[str] = cmds.ls(*old_influences, long=True)
+        old_long_to_idx: dict[str, int] = {
+            long_name: idx for idx, long_name in enumerate(old_longs)
+        }
+        shape_pairs: list[tuple[str, str]] = [
+            (src, dst) for src, dst in pairs if src in old_long_to_idx
+        ]
+        if not shape_pairs:
+            continue
+
+        point_weights: list[list[float]] = [
+            cmds.skinPercent(skin_cluster, point, query=True, value=True)  # type: ignore
+            for point in points
+        ]
+        active_pairs: list[tuple[str, str]] = [
+            (src, dst)
+            for src, dst in shape_pairs
+            if any(
+                weights[old_long_to_idx[src]] > 0.0 for weights in point_weights
+            )
+        ]
+        if not active_pairs:
+            continue
+
+        missing_dsts: list[str] = list(
+            dict.fromkeys(
+                dst for _, dst in active_pairs if dst not in old_long_to_idx
+            )
+        )
+        if missing_dsts:
+            cmds.skinCluster(
+                skin_cluster,
+                edit=True,
+                dropoffRate=4.0,
+                useGeometry=True,
+                polySmoothness=0,
+                nurbsSamples=10,
+                lockWeights=False,
+                weight=0.0,
+                addInfluence=missing_dsts,
+            )
+            added_any_influence = True
+
+        current_influences: list[str] = (
+            cmds.skinCluster(skin_cluster, query=True, influence=True) or []  # type: ignore
+        )
+        current_longs: list[str] = cmds.ls(*current_influences, long=True)
+        long_to_infl: dict[str, str] = dict(
+            zip(current_longs, current_influences)
+        )
+
+        involved_longs: list[str] = list(
+            dict.fromkeys(
+                [src for src, _ in active_pairs]
+                + [dst for _, dst in active_pairs]
+            )
+        )
+        locked_attrs: list[str] = []
+        for infl_long in involved_longs:
+            lock_attr: str = f"{infl_long}.lockInfluenceWeights"
+            if cmds.objExists(lock_attr) and cmds.getAttr(lock_attr):
+                locked_attrs.append(lock_attr)
+                cmds.setAttr(lock_attr, False)
+
+        orig_nw: int = cmds.getAttr(f"{skin_cluster}.nw")
+        orig_envelope: float = cmds.getAttr(f"{skin_cluster}.envelope")
+        cmds.setAttr(f"{skin_cluster}.nw", 0)
+        cmds.setAttr(f"{skin_cluster}.envelope", 0)
+
+        replaced_count: int = 0
+        try:
+            for point, weights in zip(points, point_weights):
+                removed_sources: set[str] = set()
+                added: dict[str, float] = {}
+                for src_long, dst_long in active_pairs:
+                    src_weight: float = weights[old_long_to_idx[src_long]]
+                    if src_weight <= 0.0:
+                        continue
+
+                    removed_sources.add(src_long)
+                    added[dst_long] = added.get(dst_long, 0.0) + src_weight
+
+                if not removed_sources:
+                    continue
+
+                touched: list[str] = list(
+                    dict.fromkeys([*removed_sources, *added.keys()])
+                )
+                transform_values: list[tuple[str, float]] = []
+                for infl_long in touched:
+                    base: float = (
+                        0.0
+                        if infl_long in removed_sources
+                        else (
+                            weights[old_long_to_idx[infl_long]]
+                            if infl_long in old_long_to_idx
+                            else 0.0
+                        )
+                    )
+                    transform_values.append(
+                        (
+                            long_to_infl[infl_long],
+                            base + added.get(infl_long, 0.0),
+                        )
+                    )
+
+                cmds.skinPercent(
+                    skin_cluster,
+                    point,
+                    normalize=False,
+                    relative=False,
+                    transformValue=transform_values,
+                )
+                replaced_count += 1
+
+        finally:
+            for lock_attr in locked_attrs:
+                cmds.setAttr(lock_attr, True)
+
+            cmds.setAttr(f"{skin_cluster}.envelope", orig_envelope)
+            cmds.setAttr(f"{skin_cluster}.nw", orig_nw)
+
+        if replaced_count:
+            processed = True
+            _logger.info(
+                "Replaced influences on %d point(s): %s",
+                replaced_count,
+                shape,
+            )
+
+    if added_any_influence:
+        refresh_paint_skin_weights_ui()
 
     return processed
 
