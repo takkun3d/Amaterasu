@@ -419,6 +419,12 @@ class UtilitiesWidget(QtWidgets.QWidget):
         )
         self._add_icon_button(
             row_2,
+            "a_average_weight.png",
+            "Average Vertex Weights",
+            self.average_vertex_weights,
+        )
+        self._add_icon_button(
+            row_2,
             "a_bind_pose.png",
             "Go to Bind Pose",
             self.go_to_bind_pose,
@@ -577,6 +583,18 @@ class UtilitiesWidget(QtWidgets.QWidget):
     def paste_vertex_weights(self) -> None:
         """Pastes copied skin weights onto the selected vertices."""
         mel.eval("artAttrSkinWeightPaste;")
+
+    @dcc.undo
+    def average_vertex_weights(self) -> None:
+        """Averages skin weights across the selected components or objects."""
+        selection: list[str] = cmds.ls(selection=True, flatten=True)
+        if not selection:
+            _logger.error(
+                "Select at least two vertices or a skinned object to average."
+            )
+            return
+
+        average_skin_weights(selection)
 
     @dcc.undo
     def go_to_bind_pose(self) -> None:
@@ -1232,6 +1250,145 @@ def select_bound_influences(nodes: list[str]) -> list[str]:
 
     cmds.select(*unique_influences, replace=True)
     return unique_influences
+
+
+# TODO: Consider moving to amaterasu.base (e.g., dcc.skin).
+def _average_points_weights(skin_cluster: str, points: list[str]) -> bool:
+    """Applies the average weight of the given points back to all of them.
+
+    Preserves locked influence weights on each point and distributes the
+    remaining weight proportionally across active unlocked influences without
+    leaking to unrelated influences.
+
+    Args:
+        skin_cluster (str): The target skinCluster node name.
+        points (list[str]): Flattened component names belonging to the skin.
+
+    Returns:
+        bool: True if weights were updated, False otherwise.
+    """
+    if len(points) < 2:
+        return False
+
+    influences: list[str] = (
+        cmds.skinCluster(skin_cluster, query=True, influence=True) or []  # type: ignore
+    )
+    if not influences:
+        return False
+
+    locked_flags: list[bool] = [
+        bool(
+            cmds.objExists(f"{infl}.lockInfluenceWeights")
+            and cmds.getAttr(f"{infl}.lockInfluenceWeights")
+        )
+        for infl in influences
+    ]
+
+    point_weights: list[list[float]] = []
+    unlocked_totals: list[float] = [0.0] * len(influences)
+    for point in points:
+        weights: list[float] = cmds.skinPercent(
+            skin_cluster,
+            point,
+            query=True,
+            value=True,
+        )  # type: ignore
+        point_weights.append(weights)
+        for idx, weight in enumerate(weights):
+            if not locked_flags[idx] and weight > 0.0:
+                unlocked_totals[idx] += weight
+
+    active_unlocked: list[tuple[int, float]] = [
+        (idx, total) for idx, total in enumerate(unlocked_totals) if total > 0.0
+    ]
+    if not active_unlocked:
+        return False
+
+    active_sum: float = sum(total for _, total in active_unlocked)
+    ratios: list[tuple[int, float]] = [
+        (idx, total / active_sum) for idx, total in active_unlocked
+    ]
+    has_locked: bool = any(locked_flags)
+
+    orig_nw: int = cmds.getAttr(f"{skin_cluster}.nw")
+    orig_envelope: float = cmds.getAttr(f"{skin_cluster}.envelope")
+    cmds.setAttr(f"{skin_cluster}.nw", 0)
+    cmds.setAttr(f"{skin_cluster}.envelope", 0)
+
+    try:
+        if not has_locked:
+            transform_values: list[tuple[str, float]] = [
+                (influences[idx], ratio) for idx, ratio in ratios
+            ]
+            for point in points:
+                cmds.skinPercent(
+                    skin_cluster,
+                    point,
+                    normalize=False,
+                    relative=False,
+                    transformValue=transform_values,
+                )
+
+        else:
+            for point, weights in zip(points, point_weights):
+                locked_sum: float = sum(
+                    weight
+                    for weight, is_locked in zip(weights, locked_flags)
+                    if is_locked
+                )
+                available: float = max(0.0, 1.0 - locked_sum)
+                transform_values = [
+                    (influences[idx], available * ratio)
+                    for idx, ratio in ratios
+                ]
+                cmds.skinPercent(
+                    skin_cluster,
+                    point,
+                    normalize=False,
+                    relative=False,
+                    transformValue=transform_values,
+                )
+
+    finally:
+        cmds.setAttr(f"{skin_cluster}.envelope", orig_envelope)
+        cmds.setAttr(f"{skin_cluster}.nw", orig_nw)
+
+    return True
+
+
+# TODO: Consider moving to amaterasu.base (e.g., dcc.skin).
+def average_skin_weights(nodes: list[str]) -> bool:
+    """Averages skin weights across selected components per skinned shape.
+
+    Supports vertex, edge, face, CV, lattice point, and full object selections.
+
+    Args:
+        nodes (list[str]): Selected transform, shape, or component names.
+
+    Returns:
+        bool: True if at least one shape was processed, False otherwise.
+    """
+    points_by_shape: dict[str, list[str]] = _collect_points_by_shape(nodes)
+    if not points_by_shape:
+        _logger.error("No deformable objects or components found.")
+        return False
+
+    processed: bool = False
+    for shape, points in points_by_shape.items():
+        if len(points) < 2:
+            _logger.warning("Select at least two points to average: %s", shape)
+            continue
+
+        skin_cluster: str = find_related_skin_cluster(shape)
+        if not skin_cluster:
+            _logger.warning("Could not find skinCluster: %s", shape)
+            continue
+
+        if _average_points_weights(skin_cluster, points):
+            processed = True
+            _logger.info("Averaged skin weights: %s", shape)
+
+    return processed
 
 
 # TODO: Consider moving to amaterasu.base (e.g., dcc.skin).
