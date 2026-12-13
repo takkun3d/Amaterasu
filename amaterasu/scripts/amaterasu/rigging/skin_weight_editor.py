@@ -55,6 +55,10 @@ class Settings(framework.ToolSettings):
             positive to negative space.
         round_decimals (framework.Variant[int]): Number of decimal places
             used when rounding skin weights.
+        from_skin_cluster (framework.Variant[bool]): Whether to read the
+            maximum influence limit from each skinCluster.
+        max_influences (framework.Variant[int]): Maximum number of influences
+            allowed per vertex when clamping weights.
     """
 
     window_geo: framework.Variant[str] = framework.Variant("")
@@ -63,6 +67,8 @@ class Settings(framework.ToolSettings):
     across: framework.Variant[int] = framework.Variant(1)
     direction: framework.Variant[bool] = framework.Variant(True)
     round_decimals: framework.Variant[int] = framework.Variant(3)
+    from_skin_cluster: framework.Variant[bool] = framework.Variant(False)
+    max_influences: framework.Variant[int] = framework.Variant(4)
 
 
 class TransferSkinWeightWidget(QtWidgets.QWidget):
@@ -311,6 +317,112 @@ class RoundSkinWeightWidget(QtWidgets.QWidget):
             value (int): The number of decimal places to set.
         """
         self.__decimals.setValue(value)
+
+
+class LimitMaxInfluencesWidget(QtWidgets.QWidget):
+    """Widget for clamping skin weights to a maximum number of influences.
+
+    Attributes:
+        apply_requested (QtCore.Signal): Emitted when the limit button is
+            clicked.
+        preview_requested (QtCore.Signal): Emitted when the select exceeding
+            vertices button is clicked.
+    """
+
+    apply_requested: QtCore.Signal = QtCore.Signal()
+    preview_requested: QtCore.Signal = QtCore.Signal()
+
+    def __init__(
+        self,
+        parent: QtWidgets.QWidget | None = None,
+        flag: QtCore.Qt.WindowType = QtCore.Qt.WindowType.Widget,
+    ) -> None:
+        """Initializes the limit max influences widget.
+
+        Args:
+            parent (QtWidgets.QWidget | None, optional): The parent widget.
+                Defaults to None.
+            flag (QtCore.Qt.WindowType, optional): The Qt window flags.
+                Defaults to Widget.
+        """
+        super().__init__(parent, flag)
+
+        main_layout: QtWidgets.QVBoxLayout = QtWidgets.QVBoxLayout(self)
+        main_layout.setContentsMargins(0, 0, 0, 0)
+
+        self.__form_layout: widgets.FormLayout = widgets.FormLayout(self)
+        self.__form_layout.setContentsMargins(0, 0, 0, 0)
+        main_layout.addLayout(self.__form_layout)
+
+        self.__max_influences: QtWidgets.QSpinBox = QtWidgets.QSpinBox(self)
+        self.__max_influences.setRange(1, 32)
+        self.__max_influences.setMinimumWidth(50)
+        self.__form_layout.addRow(
+            widgets.FormLabel("Max Influences"), self.__max_influences
+        )
+        self.__max_influences_idx: int = self.__form_layout.row_id()
+
+        self.__from_skin_cluster: QtWidgets.QCheckBox = QtWidgets.QCheckBox(
+            "From skinCluster", self
+        )
+        self.__from_skin_cluster.toggled.connect(self.set_valid_options)
+        self.__form_layout.addRow("", self.__from_skin_cluster)
+
+        button_layout: QtWidgets.QHBoxLayout = QtWidgets.QHBoxLayout()
+        main_layout.addLayout(button_layout)
+
+        limit_button: QtWidgets.QPushButton = QtWidgets.QPushButton(
+            "Limit Max Influences", self
+        )
+        limit_button.clicked.connect(self.apply_requested.emit)
+        button_layout.addWidget(limit_button)
+
+        preview_button: widgets.IconButton = widgets.IconButton(self)
+        preview_button.set_icon("a_select.png")
+        preview_button.setIconSize(ICON_SIZE)
+        preview_button.setToolTip("Select Vertices Exceeding Max Influences")
+        preview_button.clicked.connect(self.preview_requested.emit)
+        button_layout.addWidget(preview_button)
+
+    def max_influences(self) -> int:
+        """Returns the maximum allowed number of influences per point.
+
+        Returns:
+            int: The maximum influence count.
+        """
+        return self.__max_influences.value()
+
+    def set_max_influences(self, value: int) -> None:
+        """Sets the maximum allowed number of influences per point.
+
+        Args:
+            value (int): The maximum influence count to set.
+        """
+        self.__max_influences.setValue(value)
+
+    def from_skin_cluster(self) -> bool:
+        """Returns whether the limit is read from each skinCluster.
+
+        Returns:
+            bool: True to use each skinCluster's maxInfluences setting.
+        """
+        return self.__from_skin_cluster.isChecked()
+
+    def set_from_skin_cluster(self, value: bool) -> None:
+        """Sets whether the limit is read from each skinCluster.
+
+        Args:
+            value (bool): True to use each skinCluster's maxInfluences setting.
+        """
+        self.__from_skin_cluster.setChecked(value)
+        self.set_valid_options()
+
+    def set_valid_options(self) -> None:
+        """Synchronizes option states based on the From skinCluster checkbox."""
+        self.__form_layout.set_row_enabled(
+            self.__max_influences_idx,
+            not self.__from_skin_cluster.isChecked(),
+        )
 
 
 class UtilitiesWidget(QtWidgets.QWidget):
@@ -726,6 +838,7 @@ class MainWindow(framework.ToolWindow[Settings]):
         self.__transfer_weight: TransferSkinWeightWidget
         self.__mirror_skin_weight: MirrorSkinWeightWidget
         self.__round_skin_weight: RoundSkinWeightWidget
+        self.__limit_max_influences: LimitMaxInfluencesWidget
 
     def create_ui(self, parent: QtWidgets.QWidget) -> None:
         """Creates the tool-specific user interface elements.
@@ -759,6 +872,17 @@ class MainWindow(framework.ToolWindow[Settings]):
         self.__round_skin_weight = RoundSkinWeightWidget(parent)
         self.__round_skin_weight.apply_requested.connect(self.apply_round)
         layout.addWidget(self.__round_skin_weight)
+
+        layout.addWidget(widgets.HorizontalLine(parent))
+
+        self.__limit_max_influences = LimitMaxInfluencesWidget(parent)
+        self.__limit_max_influences.apply_requested.connect(
+            self.apply_limit_max_influences
+        )
+        self.__limit_max_influences.preview_requested.connect(
+            self.preview_exceeding_influences
+        )
+        layout.addWidget(self.__limit_max_influences)
         layout.addStretch(True)
 
         settings: Settings = self.tool_settings()
@@ -788,7 +912,16 @@ class MainWindow(framework.ToolWindow[Settings]):
             setter=self.__round_skin_weight.set_decimals,
             getter=self.__round_skin_weight.decimals,
         )
+        settings.max_influences.bind(
+            setter=self.__limit_max_influences.set_max_influences,
+            getter=self.__limit_max_influences.max_influences,
+        )
+        settings.from_skin_cluster.bind(
+            setter=self.__limit_max_influences.set_from_skin_cluster,
+            getter=self.__limit_max_influences.from_skin_cluster,
+        )
         self.__transfer_weight.set_valid_options()
+        self.__limit_max_influences.set_valid_options()
 
     @dcc.undo
     def preview_transfer_targets(self) -> None:
@@ -883,6 +1016,46 @@ class MainWindow(framework.ToolWindow[Settings]):
 
         settings: Settings = self.tool_settings()
         round_skin_weights(selection, settings.round_decimals.value())
+
+    @dcc.undo
+    def preview_exceeding_influences(self) -> None:
+        """Selects points exceeding the specified maximum influence count."""
+        self.save_settings()
+
+        selection: list[str] = cmds.ls(selection=True, flatten=True)
+        if not selection:
+            _logger.error(
+                "Select at least one skinned object or component to check."
+            )
+            return
+
+        settings: Settings = self.tool_settings()
+        limit: int | None = (
+            None
+            if settings.from_skin_cluster.value()
+            else settings.max_influences.value()
+        )
+        select_exceeding_max_influences(selection, limit)
+
+    @dcc.undo
+    def apply_limit_max_influences(self) -> None:
+        """Validates selection and clamps weights to the max influence limit."""
+        self.save_settings()
+
+        selection: list[str] = cmds.ls(selection=True, flatten=True)
+        if not selection:
+            _logger.error(
+                "Select at least one skinned object or component to clamp."
+            )
+            return
+
+        settings: Settings = self.tool_settings()
+        limit: int | None = (
+            None
+            if settings.from_skin_cluster.value()
+            else settings.max_influences.value()
+        )
+        limit_max_influences(selection, limit)
 
 
 # TODO: Consider moving to amaterasu.base (e.g., dcc.node or dcc.openmaya). ???
@@ -1631,6 +1804,250 @@ def _round_weight_values(
     return [(idx, float(val)) for idx, val in rounded.items()]
 
 
+# TODO: Consider moving to amaterasu.base (e.g., dcc.skin).
+def select_exceeding_max_influences(
+    nodes: list[str],
+    max_influences: int | None = 4,
+) -> list[str]:
+    """Selects deformable points whose non-zero influences exceed the limit.
+
+    Args:
+        nodes (list[str]): Selected transform, shape, or component names.
+        max_influences (int | None, optional): Maximum allowed non-zero
+            influences. When None, reads maxInfluences from each skinCluster.
+            Defaults to 4.
+
+    Returns:
+        list[str]: Selected component names exceeding the limit.
+    """
+    if max_influences is not None and max_influences < 1:
+        _logger.error("Max influences must be at least 1.")
+        return []
+
+    points_by_shape: dict[str, list[str]] = _collect_points_by_shape(nodes)
+    if not points_by_shape:
+        _logger.error("No deformable objects or components found.")
+        return []
+
+    exceeding: list[str] = []
+    for shape, points in points_by_shape.items():
+        skin_cluster: str = find_related_skin_cluster(shape)
+        if not skin_cluster:
+            _logger.warning("Could not find skinCluster: %s", shape)
+            continue
+
+        limit: int = (
+            max(1, int(cmds.getAttr(f"{skin_cluster}.mi")))
+            if max_influences is None
+            else max_influences
+        )
+        for point in points:
+            weights: list[float] = cmds.skinPercent(
+                skin_cluster, point, query=True, value=True
+            )  # type: ignore
+            active_count: int = sum(1 for weight in weights if weight > 0.0)
+            if active_count > limit:
+                exceeding.append(point)
+
+    if not exceeding:
+        cmds.select(clear=True)
+        _logger.info("No points exceed the max influence limit.")
+        return []
+
+    cmds.select(*exceeding, replace=True)
+    _logger.info(
+        "Selected %d point(s) exceeding the max influence limit.",
+        len(exceeding),
+    )
+    return exceeding
+
+
+# TODO: Consider moving to amaterasu.base (e.g., dcc.skin).
+def _clamp_weight_values(
+    weights: list[float],
+    locked_flags: list[bool],
+    max_influences: int,
+) -> tuple[list[tuple[int, float]], bool]:
+    """Clamps active weights to max_influences while preserving locked weights.
+
+    Drops the smallest unlocked influences exceeding the allowed count and
+    renormalizes the remaining unlocked influences within the unlocked budget.
+
+    Args:
+        weights (list[float]): Current influence weight values for a point.
+        locked_flags (list[bool]): Lock status corresponding to each influence.
+        max_influences (int): Maximum allowed non-zero influences.
+
+    Returns:
+        tuple[list[tuple[int, float]], bool]: A tuple containing:
+            - List of (influence_index, clamped_weight) updates, or empty if no
+              change is required.
+            - True if the point could not be clamped due to locked influences,
+              False otherwise.
+    """
+    active_locked: list[tuple[int, float]] = []
+    active_unlocked: list[tuple[int, float]] = []
+    for idx, (weight, is_locked) in enumerate(zip(weights, locked_flags)):
+        if weight <= 0.0:
+            continue
+
+        if is_locked:
+            active_locked.append((idx, weight))
+        else:
+            active_unlocked.append((idx, weight))
+
+    if len(active_locked) + len(active_unlocked) <= max_influences:
+        return [], False
+
+    allowed_unlocked: int = max_influences - len(active_locked)
+    if allowed_unlocked <= 0:
+        return [], True
+
+    sorted_unlocked: list[tuple[int, float]] = sorted(
+        active_unlocked, key=lambda pair: pair[1], reverse=True
+    )
+    kept_unlocked: list[tuple[int, float]] = sorted_unlocked[:allowed_unlocked]
+    dropped_unlocked: list[tuple[int, float]] = sorted_unlocked[
+        allowed_unlocked:
+    ]
+
+    locked_sum: float = sum(weight for _, weight in active_locked)
+    available: float = max(0.0, 1.0 - locked_sum)
+    kept_sum: float = sum(weight for _, weight in kept_unlocked)
+    if kept_sum <= 0.0:
+        return [], False
+
+    updates: list[tuple[int, float]] = []
+    distributed_sum: float = 0.0
+    for idx, weight in kept_unlocked[1:]:
+        scaled: float = available * (weight / kept_sum)
+        distributed_sum += scaled
+        updates.append((idx, scaled))
+
+    # Assign remainder to the strongest kept influence for exact normalization.
+    top_idx: int = kept_unlocked[0][0]
+    updates.insert(0, (top_idx, max(0.0, available - distributed_sum)))
+
+    for idx, _ in dropped_unlocked:
+        updates.append((idx, 0.0))
+
+    return updates, False
+
+
+# TODO: Consider moving to amaterasu.base (e.g., dcc.skin).
+def limit_max_influences(
+    nodes: list[str],
+    max_influences: int | None = 4,
+) -> bool:
+    """Clamps skin weights to a maximum number of non-zero influences.
+
+    Supports both full object selections and component selections. Preserves
+    locked influences and renormalizes only the remaining unlocked influences
+    without leaking weights to unrelated influences.
+
+    Args:
+        nodes (list[str]): Selected transform, shape, or component names.
+        max_influences (int | None, optional): Maximum allowed non-zero
+            influences. When None, reads maxInfluences from each skinCluster.
+            Defaults to 4.
+
+    Returns:
+        bool: True if at least one skinCluster was processed, False otherwise.
+    """
+    if max_influences is not None and max_influences < 1:
+        _logger.error("Max influences must be at least 1.")
+        return False
+
+    points_by_shape: dict[str, list[str]] = _collect_points_by_shape(nodes)
+    if not points_by_shape:
+        _logger.error("No deformable objects or components found.")
+        return False
+
+    processed: bool = False
+    for shape, points in points_by_shape.items():
+        skin_cluster: str = find_related_skin_cluster(shape)
+        if not skin_cluster:
+            _logger.warning("Could not find skinCluster: %s", shape)
+            continue
+
+        influences: list[str] = (
+            cmds.skinCluster(skin_cluster, query=True, influence=True) or []  # type: ignore
+        )
+        if not influences:
+            continue
+
+        limit: int = (
+            max(1, int(cmds.getAttr(f"{skin_cluster}.mi")))
+            if max_influences is None
+            else max_influences
+        )
+        locked_flags: list[bool] = [
+            bool(
+                cmds.objExists(f"{infl}.lockInfluenceWeights")
+                and cmds.getAttr(f"{infl}.lockInfluenceWeights")
+            )
+            for infl in influences
+        ]
+
+        orig_nw: int = cmds.getAttr(f"{skin_cluster}.nw")
+        orig_envelope: float = cmds.getAttr(f"{skin_cluster}.envelope")
+        cmds.setAttr(f"{skin_cluster}.nw", 0)
+        cmds.setAttr(f"{skin_cluster}.envelope", 0)
+
+        clamped_count: int = 0
+        locked_skipped: int = 0
+        try:
+            for point in points:
+                weights: list[float] = cmds.skinPercent(
+                    skin_cluster, point, query=True, value=True
+                )  # type: ignore
+
+                updates: list[tuple[int, float]]
+                skipped_by_lock: bool
+                updates, skipped_by_lock = _clamp_weight_values(
+                    weights, locked_flags, limit
+                )
+                if skipped_by_lock:
+                    locked_skipped += 1
+                    continue
+
+                if not updates:
+                    continue
+
+                transform_values: list[tuple[str, float]] = [
+                    (influences[idx], value) for idx, value in updates
+                ]
+                cmds.skinPercent(
+                    skin_cluster,
+                    point,
+                    normalize=False,
+                    relative=False,
+                    transformValue=transform_values,
+                )
+                clamped_count += 1
+
+        finally:
+            cmds.setAttr(f"{skin_cluster}.envelope", orig_envelope)
+            cmds.setAttr(f"{skin_cluster}.nw", orig_nw)
+
+        if locked_skipped:
+            _logger.warning(
+                "Skipped %d point(s) due to locked influences: %s",
+                locked_skipped,
+                shape,
+            )
+
+        processed = True
+        _logger.info(
+            "Clamped %d point(s) to max %d influence(s): %s",
+            clamped_count,
+            limit,
+            shape,
+        )
+
+    return processed
+
+
 def _sanitize_filename(node: str) -> str:
     """Converts a Maya node path into a filesystem-safe base filename.
 
@@ -1964,7 +2381,9 @@ def mirror_component_skin_weights(
                 noMirror=False,
             )
             processed = True
-            _logger.info("Mirrored component skin weights: %s > %s", src, shape)
+            _logger.info(
+                "Mirrored component skin weights: %s > %s", src or shape, shape
+            )
 
     finally:
         if original_selection:
