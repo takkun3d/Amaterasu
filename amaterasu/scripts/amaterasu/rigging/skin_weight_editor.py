@@ -358,9 +358,15 @@ class UtilitiesWidget(QtWidgets.QWidget):
         self._add_icon_button(
             row_1,
             "a_unlock_weight.png",
-            "Unlock Influences "
-            "(Selected joints/skins, or all if none selected)",
+            "Unlock Influences (Selected joints/skins, or all if none selected)",
             self.unlock_influences,
+        )
+        self._add_icon_button(
+            row_1,
+            "a_invert_lock_weight.png",
+            "Invert Influence Locks "
+            "(Selected joints/skins, or all if none selected)",
+            self.invert_influences_lock,
         )
         self._add_icon_button(
             row_1,
@@ -506,6 +512,12 @@ class UtilitiesWidget(QtWidgets.QWidget):
         """Unlocks influence weights for selected targets or all joints."""
         selection: list[str] = cmds.ls(selection=True)
         set_influences_locked(False, selection or None)
+
+    @dcc.undo
+    def invert_influences_lock(self) -> None:
+        """Inverts influence weight locks for selected targets or all joints."""
+        selection: list[str] = cmds.ls(selection=True)
+        invert_influences_lock(selection or None)
 
     @dcc.undo
     def add_influence(self) -> None:
@@ -1143,6 +1155,53 @@ def set_influences_locked(
         plug: str = f"{target}.lockInfluenceWeights"
         if cmds.objExists(plug):
             cmds.setAttr(plug, locked)
+
+    refresh_paint_skin_weights_ui()
+
+
+# TODO: Consider moving to amaterasu.base (e.g., dcc.skin).
+def invert_influences_lock(nodes: list[str] | None = None) -> None:
+    """Inverts lockInfluenceWeights on target influences or all scene joints.
+
+    When nodes are provided, inverts lock states for selected joints and
+    influences bound to selected skinned objects. When None, applies to all
+    scene joints.
+
+    Args:
+        nodes (list[str] | None, optional): Target joints or skinned objects.
+            Defaults to None (all scene joints).
+    """
+    if nodes:
+        targets: list[str] = _collect_target_influences(nodes)
+        if not targets:
+            _logger.warning("No joints or skinned objects found in selection.")
+            return
+    else:
+        targets = cmds.ls(type="joint")
+
+    for target in targets:
+        plug: str = f"{target}.lockInfluenceWeights"
+        if cmds.objExists(plug):
+            current: bool = bool(cmds.getAttr(plug))
+            cmds.setAttr(plug, not current)
+
+    refresh_paint_skin_weights_ui()
+
+
+# TODO: Consider moving to amaterasu.base (e.g., dcc.skin).
+def refresh_paint_skin_weights_ui() -> None:
+    """Reopens the Paint Skin Weights Tool options if it is currently visible."""
+    if not cmds.workspaceControl("ToolSettings", exists=True):
+        return
+
+    if not cmds.workspaceControl("ToolSettings", query=True, visible=True):
+        return
+
+    current_ctx: str = cmds.currentCtx()
+    if cmds.contextInfo(current_ctx, query=True, c=True) != "artAttrSkin":
+        return
+
+    mel.eval("ArtPaintSkinWeightsToolOptions;")
 
 
 # TODO: Consider moving to amaterasu.base (e.g., dcc.skin).
