@@ -836,21 +836,38 @@ class MainWindow(framework.ToolWindow[Settings]):
         """Validates selection and executes skin weight mirroring."""
         self.save_settings()
 
-        selection: list[str] = cmds.ls(selection=True, exactType="transform")
+        selection: list[str] = cmds.ls(selection=True, flatten=True)
         if not selection:
+            _logger.error(
+                "Select at least one skinned object or component to mirror."
+            )
+            return
+
+        settings: Settings = self.tool_settings()
+        across: int = settings.across.value()
+        direction: bool = settings.direction.value()
+
+        if any("." in item for item in selection):
+            transforms: list[str] = [
+                item
+                for item in selection
+                if "." not in item and cmds.nodeType(item) == "transform"
+            ]
+            components: list[str] = [item for item in selection if "." in item]
+            src_override: str | None = transforms[0] if transforms else None
+            mirror_component_skin_weights(
+                components, across, direction, src=src_override
+            )
+            return
+
+        transforms = cmds.ls(selection=True, exactType="transform")
+        if not transforms:
             _logger.error("Select at least one skinned object to mirror.")
             return
 
-        src: str = selection[0]
-        dst: str = selection[1] if len(selection) > 1 else selection[0]
-
-        settings: Settings = self.tool_settings()
-        mirror_skin_weight(
-            src,
-            dst,
-            settings.across.value(),
-            settings.direction.value(),
-        )
+        src: str = transforms[0]
+        dst: str = transforms[1] if len(transforms) > 1 else transforms[0]
+        mirror_skin_weight(src, dst, across, direction)
 
     @dcc.undo
     def apply_round(self) -> None:
@@ -1802,9 +1819,12 @@ def mirror_skin_weight(
 ) -> bool:
     """Mirrors skin weights from a source object to a destination object.
 
+    Automatically binds the destination object using the source skinCluster
+    settings if it is not yet bound.
+
     Args:
         src (str): The source skinned transform node name.
-        dst (str): The destination skinned transform node name.
+        dst (str): The destination transform node name.
         across (int): The mirror plane index (0: XY, 1: YZ, 2: XZ).
         direction (bool): True to mirror from positive to negative, False for
             negative to positive.
@@ -1812,6 +1832,8 @@ def mirror_skin_weight(
     Returns:
         bool: True if mirroring succeeded, False otherwise.
     """
+    original_selection: list[str] = cmds.ls(selection=True)
+
     src_shapes: list[str] = (
         cmds.listRelatives(src, shapes=True, noIntermediate=True, path=True)
         or []
@@ -1833,20 +1855,125 @@ def mirror_skin_weight(
 
     dst_skin_cluster: str = find_related_skin_cluster(dst_shapes[0])
     if not dst_skin_cluster:
-        _logger.error("Destination object has no skinCluster: %s", dst)
-        return False
+        dst_skin_cluster = _ensure_destination_skin_cluster(
+            src_skin_cluster, dst
+        )
+        if not dst_skin_cluster:
+            return False
 
     cmds.copySkinWeights(
         sourceSkin=src_skin_cluster,
         destinationSkin=dst_skin_cluster,
         mirrorMode=MIRROR_MODES[across],
         mirrorInverse=(not direction),
+        surfaceAssociation="closestPoint",
         influenceAssociation=["label", "closestJoint", "oneToOne"],
         normalize=True,
         noMirror=False,
     )
+
     _logger.info("Mirrored skin weights: %s -> %s", src, dst)
+
+    if original_selection:
+        cmds.select(*original_selection, replace=True)
+
     return True
+
+
+def mirror_component_skin_weights(
+    components: list[str],
+    across: int,
+    direction: bool,
+    src: str | None = None,
+) -> bool:
+    """Mirrors skin weights on the specified deformable components.
+
+    Supports vertex, edge, face, CV, and lattice point selections. When a
+    source transform is provided, mirrors weights from the source object onto
+    the selected components and automatically binds unbound destinations.
+
+    Args:
+        components (list[str]): Selected component names to mirror.
+        across (int): The mirror plane index (0: XY, 1: YZ, 2: XZ).
+        direction (bool): True to mirror from positive to negative, False for
+            negative to positive.
+        src (str | None, optional): Optional source transform node name for
+            cross-mesh component mirroring. Defaults to None.
+
+    Returns:
+        bool: True if at least one shape was processed, False otherwise.
+    """
+    points_by_shape: dict[str, list[str]] = _collect_points_by_shape(components)
+    if not points_by_shape:
+        _logger.error("No deformable components found to mirror.")
+        return False
+
+    src_shape: str = ""
+    src_skin_cluster: str = ""
+    if src:
+        src_shapes: list[str] = (
+            cmds.listRelatives(
+                src, shapes=True, noIntermediate=True, fullPath=True
+            )
+            or []
+        )
+        if not src_shapes:
+            _logger.error("Source object has no shape node: %s", src)
+            return False
+
+        src_shape = src_shapes[0]
+        src_skin_cluster = find_related_skin_cluster(src_shape)
+        if not src_skin_cluster:
+            _logger.error("Source object has no skinCluster: %s", src)
+            return False
+
+    original_selection: list[str] = cmds.ls(selection=True)
+    processed: bool = False
+
+    try:
+        for shape, points in points_by_shape.items():
+            dst_skin_cluster: str = find_related_skin_cluster(shape)
+            if not dst_skin_cluster:
+                if not src_skin_cluster:
+                    _logger.warning("Could not find skinCluster: %s", shape)
+                    continue
+
+                parents: list[str] = (
+                    cmds.listRelatives(shape, parent=True, fullPath=True) or []
+                )
+                if not parents:
+                    continue
+
+                dst_skin_cluster = _ensure_destination_skin_cluster(
+                    src_skin_cluster, parents[0]
+                )
+                if not dst_skin_cluster:
+                    continue
+
+            if src and shape != src_shape:
+                cmds.select(src, *points, replace=True)
+            else:
+                cmds.select(*points, replace=True)
+
+            cmds.copySkinWeights(
+                mirrorMode=MIRROR_MODES[across],
+                mirrorInverse=(not direction),
+                surfaceAssociation="closestPoint",
+                influenceAssociation=["label", "closestJoint", "oneToOne"],
+                normalize=True,
+                noMirror=False,
+            )
+            processed = True
+            _logger.info("Mirrored component skin weights: %s > %s", src, shape)
+
+    finally:
+        if original_selection:
+            cmds.select(*original_selection, replace=True)
+
+        else:
+            cmds.select(clear=True)
+
+    return processed
 
 
 def remove_unused_influences(nodes: list[str]) -> None:
