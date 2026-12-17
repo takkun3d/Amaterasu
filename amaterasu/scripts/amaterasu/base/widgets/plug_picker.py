@@ -65,6 +65,22 @@ class PlugPicker(BrowseWidget):
         else:
             self.set_text(", ".join(plugs))
 
+    def multi_select(self) -> bool:
+        """Returns whether multiple nodes can be loaded at once.
+
+        Returns:
+            bool: True if multiple selection is enabled, else False.
+        """
+        return self.__multi_select
+
+    def set_multi_select(self, value: bool) -> None:
+        """Sets whether multiple nodes can be loaded at once.
+
+        Args:
+            value (bool): True to allow multiple nodes separated by commas.
+        """
+        self.__multi_select = value
+
     def text_as_list(self) -> list[str]:
         """Returns the text split by commas as a list of strings.
 
