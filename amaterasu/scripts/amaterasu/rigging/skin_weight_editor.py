@@ -112,6 +112,21 @@ class TransferSkinWeightWidget(QtWidgets.QWidget):
         self.__method.currentIndexChanged.connect(self.set_valid_options)
         self.__form_layout.addRow(widgets.FormLabel("Method"), self.__method)
 
+        self.__source: widgets.NodePicker = widgets.NodePicker(
+            self, multi_select=False
+        )
+        self.__form_layout.addRow(widgets.FormLabel("Source"), self.__source)
+
+        self.__destination: widgets.NodePicker = widgets.NodePicker(
+            self, multi_select=True
+        )
+        self.__destination.set_placeholder_text(
+            "Target mesh(es) or components (selection if empty)"
+        )
+        self.__form_layout.addRow(
+            widgets.FormLabel("Destination"), self.__destination
+        )
+
         self.__threshold: QtWidgets.QDoubleSpinBox = QtWidgets.QDoubleSpinBox(
             self
         )
@@ -156,6 +171,22 @@ class TransferSkinWeightWidget(QtWidgets.QWidget):
         self.__method.setCurrentIndex(value)
         self.set_valid_options()
 
+    def sources(self) -> list[str]:
+        """Returns the registered source node names.
+
+        Returns:
+            list[str]: Source node names.
+        """
+        return self.__source.text_as_list()
+
+    def destinations(self) -> list[str]:
+        """Returns the registered destination node or component names.
+
+        Returns:
+            list[str]: Destination node or component names.
+        """
+        return self.__destination.text_as_list()
+
     def threshold(self) -> float:
         """Returns the current proximity distance threshold.
 
@@ -175,6 +206,12 @@ class TransferSkinWeightWidget(QtWidgets.QWidget):
     def set_valid_options(self) -> None:
         """Synchronizes option states based on the selected transfer method."""
         is_proximity: bool = self.__method.currentIndex() == 1
+        self.__source.set_multi_select(is_proximity)
+        self.__source.set_placeholder_text(
+            "Source mesh(es) (selection if empty)"
+            if is_proximity
+            else "Single source mesh (selection if empty)"
+        )
         self.__form_layout.set_row_enabled(self.__threshold_idx, is_proximity)
         self.__preview_button.setEnabled(is_proximity)
 
@@ -999,22 +1036,113 @@ class MainWindow(framework.ToolWindow[Settings]):
         self.__transfer_weight.set_valid_options()
         self.__limit_max_influences.set_valid_options()
 
+    def _resolve_transfer_targets(
+        self, is_proximity: bool
+    ) -> tuple[list[str], list[str]]:
+        """Resolves source and destination targets from UI pickers or selection.
+
+        Args:
+            is_proximity (bool): True when using Proximity transfer mode.
+
+        Returns:
+            tuple[list[str], list[str]]: Resolved (sources, destinations) lists,
+                or ([], []) if validation fails.
+        """
+        sources: list[str] = self.__transfer_weight.sources()
+        destinations: list[str] = self.__transfer_weight.destinations()
+
+        if not sources and not destinations:
+            selection: list[str] = cmds.ls(selection=True, flatten=True)
+            if not selection:
+                _logger.error(
+                    "Select a source object and destination object(s) "
+                    "or components."
+                )
+                return [], []
+
+            if any("." in item for item in selection):
+                transforms: list[str] = [
+                    item
+                    for item in selection
+                    if "." not in item and cmds.nodeType(item) == "transform"
+                ]
+                components: list[str] = [
+                    item for item in selection if "." in item
+                ]
+                if not transforms:
+                    _logger.error(
+                        "Select at least one source object along with "
+                        "destination components."
+                    )
+                    return [], []
+                sources = transforms
+                destinations = components
+            else:
+                transforms = cmds.ls(selection=True, exactType="transform")
+                if len(transforms) <= 1:
+                    _logger.error(
+                        "Select a source object and at least one "
+                        "destination object."
+                    )
+                    return [], []
+                if is_proximity:
+                    sources = transforms[:-1]
+                    destinations = [transforms[-1]]
+                else:
+                    sources = [transforms[0]]
+                    destinations = transforms[1:]
+
+        elif sources and not destinations:
+            selection = cmds.ls(selection=True, flatten=True)
+            src_longs: set[str] = set(cmds.ls(*sources, long=True))
+            destinations = [
+                item
+                for item in selection
+                if "." in item or cmds.ls(item, long=True)[0] not in src_longs
+            ]
+            if not destinations:
+                _logger.error(
+                    "Select at least one destination object or component."
+                )
+                return [], []
+
+        elif not sources and destinations:
+            sources = cmds.ls(selection=True, exactType="transform")
+            if not sources:
+                _logger.error("Select at least one source object.")
+                return [], []
+
+        if not is_proximity and len(sources) > 1:
+            _logger.error(
+                "Default mode accepts only a single source object. "
+                "Use Proximity mode for multiple sources."
+            )
+            return [], []
+
+        for src in sources:
+            if "." in src or not cmds.objExists(src):
+                _logger.error("Invalid or missing source object: %s", src)
+                return [], []
+
+        return sources, destinations
+
     @dcc.undo
     def preview_transfer_targets(self) -> None:
         """Selects destination vertices within the proximity threshold."""
         self.save_settings()
 
-        selection: list[str] = cmds.ls(selection=True, exactType="transform")
-        if len(selection) <= 1:
-            _logger.error(
-                "Select at least one source object and a destination object."
-            )
+        sources: list[str]
+        destinations: list[str]
+        sources, destinations = self._resolve_transfer_targets(
+            is_proximity=True
+        )
+        if not sources or not destinations:
             return
 
         settings: Settings = self.tool_settings()
         select_masked_transfer_vertices(
-            selection[:-1],
-            selection[-1],
+            sources,
+            destinations,
             settings.threshold.value(),
         )
 
@@ -1023,20 +1151,21 @@ class MainWindow(framework.ToolWindow[Settings]):
         """Validates selection and executes skin weight transfer."""
         self.save_settings()
 
-        selection: list[str] = cmds.ls(selection=True, exactType="transform")
-        if len(selection) <= 1:
-            _logger.error(
-                "Select a source object and at least one destination object."
-            )
+        settings: Settings = self.tool_settings()
+        is_proximity: bool = settings.transfer_method.value() == 1
+
+        sources: list[str]
+        destinations: list[str]
+        sources, destinations = self._resolve_transfer_targets(is_proximity)
+        if not sources or not destinations:
             return
 
-        settings: Settings = self.tool_settings()
-        if settings.transfer_method.value() == 0:
-            transfer_skin_weight(selection[0], selection[1:])
+        if not is_proximity:
+            transfer_skin_weight(sources[0], destinations)
         else:
             masked_transfer_skin_weight(
-                selection[:-1],
-                selection[-1],
+                sources,
+                destinations,
                 settings.threshold.value(),
             )
 
@@ -2433,44 +2562,132 @@ def import_export_dir() -> str:
     return os.path.abspath(os.path.join(project_dir, "data"))
 
 
+def _split_transfer_destinations(
+    dsts: list[str],
+) -> tuple[list[str], dict[str, list[str]]]:
+    """Splits destination entries into full transforms and per-shape points.
+
+    Args:
+        dsts (list[str]): Destination transform, shape, or component names
+            (compressed ranges such as ``mesh.vtx[0:10]`` are supported).
+
+    Returns:
+        tuple[list[str], dict[str, list[str]]]: A tuple of:
+            - Deduplicated list of full-object transform paths.
+            - Mapping of full shape paths to flattened component lists.
+    """
+    full_objects: list[str] = []
+    component_items: list[str] = []
+
+    for item in dsts:
+        expanded: list[str] = cmds.ls(item, flatten=True)
+        if not expanded:
+            _logger.warning("Destination not found: %s", item)
+            continue
+
+        for entry in expanded:
+            if "." in entry:
+                component_items.append(entry)
+            else:
+                full_objects.append(entry)
+
+    unique_objects: list[str] = list(dict.fromkeys(full_objects))
+    points_by_shape: dict[str, list[str]] = (
+        _collect_points_by_shape(component_items) if component_items else {}
+    )
+    return unique_objects, points_by_shape
+
+
+def _extract_vertex_indices(points: list[str]) -> set[int]:
+    """Extracts integer vertex indices from poly vertex component names.
+
+    Args:
+        points (list[str]): Flattened component names.
+
+    Returns:
+        set[int]: Set of vertex indices.
+    """
+    indices: set[int] = set()
+    for point in points:
+        if ".vtx[" not in point:
+            continue
+
+        idx: int = dcc.mesh.get_index(point)
+        if idx >= 0:
+            indices.add(idx)
+
+    return indices
+
+
 def select_masked_transfer_vertices(
     srcs: list[str],
-    dst: str,
+    dsts: list[str],
     threshold: float,
 ) -> list[str]:
     """Selects destination vertices that fall within the proximity threshold.
 
+    Supports both full object and component destinations. When components are
+    specified, restricts matches to vertices within those components.
+
     Args:
         srcs (list[str]): Source transform node names.
-        dst (str): The destination transform node name.
+        dsts (list[str]): Destination transform or component names.
         threshold (float): Maximum world-space distance to include a vertex.
 
     Returns:
         list[str]: Selected destination vertex component names.
     """
-    dst_shapes: list[str] = (
-        cmds.listRelatives(dst, shapes=True, noIntermediate=True, path=True)
-        or []
-    )
-    if not dst_shapes:
-        _logger.error("Destination object has no shape node: %s", dst)
+    full_objects, points_by_shape = _split_transfer_destinations(dsts)
+    if not full_objects and not points_by_shape:
+        _logger.error("No valid destination objects or components found.")
         return []
 
-    matched_vertices: list[str] = []
+    valid_srcs: list[str] = []
     for src in srcs:
         src_shapes: list[str] = (
             cmds.listRelatives(src, shapes=True, noIntermediate=True, path=True)
             or []
         )
-        if not src_shapes:
+        if src_shapes and cmds.nodeType(src_shapes[0]) == "mesh":
+            valid_srcs.append(src)
+
+    matched_vertices: list[str] = []
+    for dst in full_objects:
+        dst_shapes: list[str] = (
+            cmds.listRelatives(dst, shapes=True, noIntermediate=True, path=True)
+            or []
+        )
+        if not dst_shapes or cmds.nodeType(dst_shapes[0]) != "mesh":
+            _logger.warning("Destination has no mesh shape: %s", dst)
             continue
 
-        matched_vertices.extend(closest_vertex_ids(src, dst, threshold))
+        for src in valid_srcs:
+            matched_vertices.extend(closest_vertex_ids(src, dst, threshold))
+
+    for shape, points in points_by_shape.items():
+        if cmds.nodeType(shape) != "mesh":
+            _logger.warning("Proximity transfer requires a mesh: %s", shape)
+            continue
+
+        parents: list[str] = (
+            cmds.listRelatives(shape, parent=True, fullPath=True) or []
+        )
+        if not parents:
+            continue
+
+        allowed_indices: set[int] = _extract_vertex_indices(points)
+        if not allowed_indices:
+            continue
+
+        for src in valid_srcs:
+            for vtx in closest_vertex_ids(src, parents[0], threshold):
+                if dcc.mesh.get_index(vtx) in allowed_indices:
+                    matched_vertices.append(vtx)
 
     unique_vertices: list[str] = list(dict.fromkeys(matched_vertices))
     if not unique_vertices:
         cmds.select(clear=True)
-        _logger.info("No vertices within threshold: %s", dst)
+        _logger.info("No vertices within threshold.")
         return []
 
     cmds.select(*unique_vertices, replace=True)
@@ -2479,11 +2696,14 @@ def select_masked_transfer_vertices(
 
 
 def transfer_skin_weight(src: str, dsts: list[str]) -> bool:
-    """Transfers skin weights from a source object to destination objects.
+    """Transfers skin weights from a source object to destinations.
+
+    Supports both full transform objects and component selections (vertices,
+    edges, faces, CVs, lattice points). Automatically binds unbound targets.
 
     Args:
         src (str): The source skinned transform node name.
-        dsts (list[str]): Destination transform node names.
+        dsts (list[str]): Destination transform or component names.
 
     Returns:
         bool: True if the transfer succeeded, False otherwise.
@@ -2493,6 +2713,7 @@ def transfer_skin_weight(src: str, dsts: list[str]) -> bool:
         or []
     )
     if not shapes:
+        _logger.error("Source object has no shape node: %s", src)
         return False
 
     src_skin_cluster: str = find_related_skin_cluster(shapes[0])
@@ -2500,95 +2721,186 @@ def transfer_skin_weight(src: str, dsts: list[str]) -> bool:
         _logger.error("Source object has no skinCluster: %s", src)
         return False
 
-    for dst in dsts:
-        dst_skin_cluster: str = _ensure_destination_skin_cluster(
-            src_skin_cluster, dst
-        )
-        if not dst_skin_cluster:
-            continue
+    full_objects, points_by_shape = _split_transfer_destinations(dsts)
+    if not full_objects and not points_by_shape:
+        _logger.error("No valid destination objects or components found.")
+        return False
 
-        cmds.copySkinWeights(
-            sourceSkin=src_skin_cluster,
-            destinationSkin=dst_skin_cluster,
-            surfaceAssociation="closestPoint",
-            influenceAssociation=["name", "closestJoint", "oneToOne"],
-            normalize=True,
-            noMirror=True,
-        )
-        _logger.info("Transferred skin weights: %s -> %s", src, dst)
+    original_selection: list[str] = cmds.ls(selection=True)
+    processed: bool = False
 
-    return True
+    try:
+        for dst in full_objects:
+            dst_skin_cluster: str = _ensure_destination_skin_cluster(
+                src_skin_cluster, dst
+            )
+            if not dst_skin_cluster:
+                continue
+
+            cmds.copySkinWeights(
+                sourceSkin=src_skin_cluster,
+                destinationSkin=dst_skin_cluster,
+                surfaceAssociation="closestPoint",
+                influenceAssociation=["name", "closestJoint", "oneToOne"],
+                normalize=True,
+                noMirror=True,
+            )
+            processed = True
+            _logger.info("Transferred skin weights: %s -> %s", src, dst)
+
+        for shape, points in points_by_shape.items():
+            parents: list[str] = (
+                cmds.listRelatives(shape, parent=True, fullPath=True) or []
+            )
+            if not parents:
+                continue
+
+            dst_skin_cluster = _ensure_destination_skin_cluster(
+                src_skin_cluster, parents[0]
+            )
+            if not dst_skin_cluster:
+                continue
+
+            cmds.select(src, *points, replace=True)
+            cmds.copySkinWeights(
+                surfaceAssociation="closestPoint",
+                influenceAssociation=["name", "closestJoint", "oneToOne"],
+                normalize=True,
+                noMirror=True,
+            )
+            processed = True
+            _logger.info(
+                "Transferred component skin weights: %s -> %s (%d point(s))",
+                src,
+                shape,
+                len(points),
+            )
+
+    finally:
+        if original_selection:
+            cmds.select(*original_selection, replace=True)
+        else:
+            cmds.select(clear=True)
+
+    return processed
 
 
 def masked_transfer_skin_weight(
     srcs: list[str],
-    dst: str,
+    dsts: list[str],
     threshold: float,
 ) -> bool:
     """Transfers skin weights only to vertices within a proximity threshold.
 
-    Uses component selection without sourceSkin/destinationSkin flags so Maya
-    restricts copySkinWeights strictly to the masked destination vertices.
+    Supports both full object and component destinations. Uses component
+    selection without sourceSkin/destinationSkin flags so Maya restricts
+    copySkinWeights strictly to the masked destination vertices.
 
     Args:
         srcs (list[str]): Source skinned transform node names.
-        dst (str): The destination transform node name.
+        dsts (list[str]): Destination transform or component names.
         threshold (float): Maximum distance from a source surface to include
             a destination vertex.
 
     Returns:
-        bool: True if processing completed, False if the destination is invalid.
+        bool: True if at least one transfer occurred, False otherwise.
     """
-    original_selection: list[str] = cmds.ls(selection=True)
-
-    dst_shapes: list[str] = (
-        cmds.listRelatives(dst, shapes=True, noIntermediate=True, path=True)
-        or []
-    )
-    if not dst_shapes:
+    full_objects, points_by_shape = _split_transfer_destinations(dsts)
+    if not full_objects and not points_by_shape:
+        _logger.error("No valid destination objects or components found.")
         return False
 
-    cmds.select(clear=True)
-    for src in srcs:
-        src_shapes: list[str] = (
-            cmds.listRelatives(src, shapes=True, noIntermediate=True, path=True)
+    original_selection: list[str] = cmds.ls(selection=True)
+    processed: bool = False
+
+    targets: list[tuple[str, set[int] | None]] = []
+    for dst in full_objects:
+        dst_shapes: list[str] = (
+            cmds.listRelatives(dst, shapes=True, noIntermediate=True, path=True)
             or []
         )
-        if not src_shapes:
+        if not dst_shapes or cmds.nodeType(dst_shapes[0]) != "mesh":
+            _logger.warning("Destination has no mesh shape: %s", dst)
+            continue
+        targets.append((dst, None))
+
+    for shape, points in points_by_shape.items():
+        if cmds.nodeType(shape) != "mesh":
+            _logger.warning("Proximity transfer requires a mesh: %s", shape)
             continue
 
-        src_skin_cluster: str = find_related_skin_cluster(src_shapes[0])
-        if not src_skin_cluster:
-            _logger.warning("Source object has no skinCluster: %s", src)
-            continue
-
-        masked_vertices: list[str] = closest_vertex_ids(src, dst, threshold)
-        if not masked_vertices:
-            _logger.info("No vertices within threshold: %s -> %s", src, dst)
-            continue
-
-        dst_skin_cluster: str = _ensure_destination_skin_cluster(
-            src_skin_cluster, dst
+        parents: list[str] = (
+            cmds.listRelatives(shape, parent=True, fullPath=True) or []
         )
-        if not dst_skin_cluster:
+        if not parents:
             continue
 
-        cmds.select(src, *masked_vertices, replace=True)
-        cmds.copySkinWeights(
-            surfaceAssociation="closestPoint",
-            influenceAssociation=["name", "closestJoint", "oneToOne"],
-            normalize=True,
-            noMirror=True,
-        )
-        _logger.info("Masked transfer skin weights: %s -> %s", src, dst)
+        point_indices: set[int] = _extract_vertex_indices(points)
+        if point_indices:
+            targets.append((parents[0], point_indices))
 
-    if original_selection:
-        cmds.select(*original_selection, replace=True)
+    if not targets:
+        return False
 
-    else:
+    try:
         cmds.select(clear=True)
+        for src in srcs:
+            src_shapes: list[str] = (
+                cmds.listRelatives(
+                    src, shapes=True, noIntermediate=True, path=True
+                )
+                or []
+            )
+            if not src_shapes or cmds.nodeType(src_shapes[0]) != "mesh":
+                continue
 
-    return True
+            src_skin_cluster: str = find_related_skin_cluster(src_shapes[0])
+            if not src_skin_cluster:
+                _logger.warning("Source object has no skinCluster: %s", src)
+                continue
+
+            for dst_node, allowed_indices in targets:
+                masked_vertices: list[str] = closest_vertex_ids(
+                    src, dst_node, threshold
+                )
+                if allowed_indices is not None:
+                    masked_vertices = [
+                        vtx
+                        for vtx in masked_vertices
+                        if dcc.mesh.get_index(vtx) in allowed_indices
+                    ]
+
+                if not masked_vertices:
+                    _logger.info(
+                        "No vertices within threshold: %s -> %s", src, dst_node
+                    )
+                    continue
+
+                dst_skin_cluster: str = _ensure_destination_skin_cluster(
+                    src_skin_cluster, dst_node
+                )
+                if not dst_skin_cluster:
+                    continue
+
+                cmds.select(src, *masked_vertices, replace=True)
+                cmds.copySkinWeights(
+                    surfaceAssociation="closestPoint",
+                    influenceAssociation=["name", "closestJoint", "oneToOne"],
+                    normalize=True,
+                    noMirror=True,
+                )
+                processed = True
+                _logger.info(
+                    "Masked transfer skin weights: %s -> %s", src, dst_node
+                )
+
+    finally:
+        if original_selection:
+            cmds.select(*original_selection, replace=True)
+        else:
+            cmds.select(clear=True)
+
+    return processed
 
 
 def mirror_skin_weight(
