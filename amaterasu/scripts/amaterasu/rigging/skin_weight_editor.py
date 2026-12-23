@@ -46,6 +46,7 @@ class Settings(framework.ToolSettings):
 
     Attributes:
         window_geo (framework.Variant[str]): The saved window geometry.
+        current_tab (framework.Variant[int]): The index of the active tab.
         transfer_method (framework.Variant[int]): The skin weight transfer
             method (0: Default, 1: Proximity).
         threshold (framework.Variant[float]): The distance threshold used
@@ -67,6 +68,7 @@ class Settings(framework.ToolSettings):
     """
 
     window_geo: framework.Variant[str] = framework.Variant("")
+    current_tab: framework.Variant[int] = framework.Variant(0)
     transfer_method: framework.Variant[int] = framework.Variant(0)
     threshold: framework.Variant[float] = framework.Variant(0.1)
     across: framework.Variant[int] = framework.Variant(1)
@@ -1042,12 +1044,36 @@ class MainWindow(framework.ToolWindow[Settings]):
         self.resize(400, 200)
 
         self.__utilities: UtilitiesWidget
+        self.__tab_widget: QtWidgets.QTabWidget
         self.__transfer_weight: TransferSkinWeightWidget
         self.__mirror_skin_weight: MirrorSkinWeightWidget
         self.__round_skin_weight: RoundSkinWeightWidget
         self.__limit_max_influences: LimitMaxInfluencesWidget
         self.__replace_influence: ReplaceInfluenceWidget
         self.__soft_selection_weight: SoftSelectionWeightWidget
+
+    def _create_tab_page(
+        self, *tab_widgets: QtWidgets.QWidget
+    ) -> QtWidgets.QWidget:
+        """Creates a tab page containing widgets separated by horizontal lines.
+
+        Args:
+            *tab_widgets (QtWidgets.QWidget): Child widgets to stack vertically.
+
+        Returns:
+            QtWidgets.QWidget: The constructed tab page widget.
+        """
+        page: QtWidgets.QWidget = QtWidgets.QWidget(self.__tab_widget)
+        page_layout: QtWidgets.QVBoxLayout = QtWidgets.QVBoxLayout(page)
+        page_layout.setContentsMargins(6, 6, 6, 6)
+
+        for idx, widget in enumerate(tab_widgets):
+            if idx > 0:
+                page_layout.addWidget(widgets.HorizontalLine(page))
+            page_layout.addWidget(widget)
+
+        page_layout.addStretch(True)
+        return page
 
     def create_ui(self, parent: QtWidgets.QWidget) -> None:
         """Creates the tool-specific user interface elements.
@@ -1061,28 +1087,27 @@ class MainWindow(framework.ToolWindow[Settings]):
         self.__utilities = UtilitiesWidget(parent)
         layout.addWidget(self.__utilities)
 
-        layout.addWidget(widgets.HorizontalLine(parent))
+        self.__tab_widget = QtWidgets.QTabWidget(parent)
+        layout.addWidget(self.__tab_widget)
 
         self.__transfer_weight = TransferSkinWeightWidget(parent)
         self.__transfer_weight.apply_requested.connect(self.apply_transfer)
         self.__transfer_weight.preview_requested.connect(
             self.preview_transfer_targets
         )
-        layout.addWidget(self.__transfer_weight)
-
-        layout.addWidget(widgets.HorizontalLine(parent))
 
         self.__mirror_skin_weight = MirrorSkinWeightWidget(parent)
         self.__mirror_skin_weight.apply_requested.connect(self.apply_mirror)
-        layout.addWidget(self.__mirror_skin_weight)
 
-        layout.addWidget(widgets.HorizontalLine(parent))
+        self.__soft_selection_weight = SoftSelectionWeightWidget(parent)
+        self.__soft_selection_weight.apply_requested.connect(
+            self.apply_soft_selection_weights
+        )
 
-        self.__round_skin_weight = RoundSkinWeightWidget(parent)
-        self.__round_skin_weight.apply_requested.connect(self.apply_round)
-        layout.addWidget(self.__round_skin_weight)
-
-        layout.addWidget(widgets.HorizontalLine(parent))
+        self.__replace_influence = ReplaceInfluenceWidget(parent)
+        self.__replace_influence.apply_requested.connect(
+            self.apply_replace_influences
+        )
 
         self.__limit_max_influences = LimitMaxInfluencesWidget(parent)
         self.__limit_max_influences.apply_requested.connect(
@@ -1091,24 +1116,31 @@ class MainWindow(framework.ToolWindow[Settings]):
         self.__limit_max_influences.preview_requested.connect(
             self.preview_exceeding_influences
         )
-        layout.addWidget(self.__limit_max_influences)
 
-        layout.addWidget(widgets.HorizontalLine(parent))
+        self.__round_skin_weight = RoundSkinWeightWidget(parent)
+        self.__round_skin_weight.apply_requested.connect(self.apply_round)
 
-        self.__replace_influence = ReplaceInfluenceWidget(parent)
-        self.__replace_influence.apply_requested.connect(
-            self.apply_replace_influences
+        self.__tab_widget.addTab(
+            self._create_tab_page(
+                self.__transfer_weight,
+                self.__mirror_skin_weight,
+            ),
+            "Transfer",
         )
-        layout.addWidget(self.__replace_influence)
-
-        layout.addWidget(widgets.HorizontalLine(parent))
-
-        self.__soft_selection_weight = SoftSelectionWeightWidget(parent)
-        self.__soft_selection_weight.apply_requested.connect(
-            self.apply_soft_selection_weights
+        self.__tab_widget.addTab(
+            self._create_tab_page(
+                self.__soft_selection_weight,
+                self.__replace_influence,
+            ),
+            "Influence",
         )
-        layout.addWidget(self.__soft_selection_weight)
-        layout.addStretch(True)
+        self.__tab_widget.addTab(
+            self._create_tab_page(
+                self.__limit_max_influences,
+                self.__round_skin_weight,
+            ),
+            "Cleanup",
+        )
 
         settings: Settings = self.tool_settings()
         settings.window_geo.bind(
@@ -1116,6 +1148,10 @@ class MainWindow(framework.ToolWindow[Settings]):
             getter=self.saveGeometry,
             encoder=utils.qt_to_ascii,
             decoder=utils.ascii_to_qt,
+        )
+        settings.current_tab.bind(
+            setter=self.__tab_widget.setCurrentIndex,
+            getter=self.__tab_widget.currentIndex,
         )
         settings.transfer_method.bind(
             setter=self.__transfer_weight.set_method,
