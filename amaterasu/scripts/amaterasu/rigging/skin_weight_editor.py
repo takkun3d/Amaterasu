@@ -38,6 +38,7 @@ _logger: utils.Logger = utils.get_logger(__product__)
 
 ICON_SIZE: QtCore.QSize = QtCore.QSize(24, 24)
 MIRROR_MODES: tuple[str, str, str] = ("XY", "YZ", "XZ")
+SOFT_SELECT_MODES: tuple[str, str] = ("Replace", "Add")
 
 
 class Settings(framework.ToolSettings):
@@ -59,6 +60,10 @@ class Settings(framework.ToolSettings):
             maximum influence limit from each skinCluster.
         max_influences (framework.Variant[int]): Maximum number of influences
             allowed per vertex when clamping weights.
+        soft_select_mode (framework.Variant[int]): Soft selection weight
+            assignment mode (0: Replace, 1: Add).
+        soft_select_weight (framework.Variant[float]): Weight multiplier for
+            soft selection assignment.
     """
 
     window_geo: framework.Variant[str] = framework.Variant("")
@@ -69,6 +74,8 @@ class Settings(framework.ToolSettings):
     round_decimals: framework.Variant[int] = framework.Variant(3)
     from_skin_cluster: framework.Variant[bool] = framework.Variant(False)
     max_influences: framework.Variant[int] = framework.Variant(4)
+    soft_select_mode: framework.Variant[int] = framework.Variant(0)
+    soft_select_weight: framework.Variant[float] = framework.Variant(1.0)
 
 
 class TransferSkinWeightWidget(QtWidgets.QWidget):
@@ -529,6 +536,102 @@ class LimitMaxInfluencesWidget(QtWidgets.QWidget):
         )
 
 
+class SoftSelectionWeightWidget(QtWidgets.QWidget):
+    """Widget for assigning skin weights from Maya's soft selection falloff.
+
+    Attributes:
+        apply_requested (QtCore.Signal): Emitted when the assign button is
+            clicked.
+    """
+
+    apply_requested: QtCore.Signal = QtCore.Signal()
+
+    def __init__(
+        self,
+        parent: QtWidgets.QWidget | None = None,
+        flag: QtCore.Qt.WindowType = QtCore.Qt.WindowType.Widget,
+    ) -> None:
+        """Initializes the soft selection weight widget.
+
+        Args:
+            parent (QtWidgets.QWidget | None, optional): The parent widget.
+                Defaults to None.
+            flag (QtCore.Qt.WindowType, optional): The Qt window flags.
+                Defaults to Widget.
+        """
+        super().__init__(parent, flag)
+
+        main_layout: QtWidgets.QVBoxLayout = QtWidgets.QVBoxLayout(self)
+        main_layout.setContentsMargins(0, 0, 0, 0)
+
+        form_layout: widgets.FormLayout = widgets.FormLayout(self)
+        form_layout.setContentsMargins(0, 0, 0, 0)
+        main_layout.addLayout(form_layout)
+
+        self.__mode: QtWidgets.QComboBox = QtWidgets.QComboBox(self)
+        self.__mode.addItems(SOFT_SELECT_MODES)
+        form_layout.addRow(widgets.FormLabel("Mode"), self.__mode)
+
+        self.__influence: widgets.NodePicker = widgets.NodePicker(
+            self, multi_select=False
+        )
+        self.__influence.set_placeholder_text("Target influence joint")
+        form_layout.addRow(widgets.FormLabel("Influence"), self.__influence)
+
+        self.__weight: QtWidgets.QDoubleSpinBox = QtWidgets.QDoubleSpinBox(self)
+        self.__weight.setRange(0.0, 1.0)
+        self.__weight.setDecimals(3)
+        self.__weight.setSingleStep(0.1)
+        self.__weight.setMinimumWidth(60)
+        form_layout.addRow(widgets.FormLabel("Weight"), self.__weight)
+
+        button: QtWidgets.QPushButton = QtWidgets.QPushButton(
+            "Assign Soft Selection Weights", self
+        )
+        button.clicked.connect(self.apply_requested.emit)
+        main_layout.addWidget(button)
+
+    def influence(self) -> str:
+        """Returns the registered target influence node name.
+
+        Returns:
+            str: The target influence node name, or an empty string.
+        """
+        return self.__influence.text().strip()
+
+    def mode(self) -> int:
+        """Returns the selected assignment mode index.
+
+        Returns:
+            int: The mode index (0: Replace, 1: Add).
+        """
+        return self.__mode.currentIndex()
+
+    def set_mode(self, value: int) -> None:
+        """Sets the assignment mode index.
+
+        Args:
+            value (int): The mode index to select (0: Replace, 1: Add).
+        """
+        self.__mode.setCurrentIndex(value)
+
+    def weight(self) -> float:
+        """Returns the weight multiplier value.
+
+        Returns:
+            float: The weight multiplier (0.0 to 1.0).
+        """
+        return self.__weight.value()
+
+    def set_weight(self, value: float) -> None:
+        """Sets the weight multiplier value.
+
+        Args:
+            value (float): The weight multiplier to set.
+        """
+        self.__weight.setValue(value)
+
+
 class UtilitiesWidget(QtWidgets.QWidget):
     """Widget providing quick-access skin weight editing utility buttons."""
 
@@ -944,6 +1047,7 @@ class MainWindow(framework.ToolWindow[Settings]):
         self.__round_skin_weight: RoundSkinWeightWidget
         self.__limit_max_influences: LimitMaxInfluencesWidget
         self.__replace_influence: ReplaceInfluenceWidget
+        self.__soft_selection_weight: SoftSelectionWeightWidget
 
     def create_ui(self, parent: QtWidgets.QWidget) -> None:
         """Creates the tool-specific user interface elements.
@@ -996,6 +1100,14 @@ class MainWindow(framework.ToolWindow[Settings]):
             self.apply_replace_influences
         )
         layout.addWidget(self.__replace_influence)
+
+        layout.addWidget(widgets.HorizontalLine(parent))
+
+        self.__soft_selection_weight = SoftSelectionWeightWidget(parent)
+        self.__soft_selection_weight.apply_requested.connect(
+            self.apply_soft_selection_weights
+        )
+        layout.addWidget(self.__soft_selection_weight)
         layout.addStretch(True)
 
         settings: Settings = self.tool_settings()
@@ -1032,6 +1144,14 @@ class MainWindow(framework.ToolWindow[Settings]):
         settings.from_skin_cluster.bind(
             setter=self.__limit_max_influences.set_from_skin_cluster,
             getter=self.__limit_max_influences.from_skin_cluster,
+        )
+        settings.soft_select_mode.bind(
+            setter=self.__soft_selection_weight.set_mode,
+            getter=self.__soft_selection_weight.mode,
+        )
+        settings.soft_select_weight.bind(
+            setter=self.__soft_selection_weight.set_weight,
+            getter=self.__soft_selection_weight.weight,
         )
         self.__transfer_weight.set_valid_options()
         self.__limit_max_influences.set_valid_options()
@@ -1285,6 +1405,23 @@ class MainWindow(framework.ToolWindow[Settings]):
             return
 
         replace_influences(selection, sources, destinations)
+
+    @dcc.undo
+    def apply_soft_selection_weights(self) -> None:
+        """Validates inputs and assigns weights from soft selection."""
+        self.save_settings()
+
+        influence: str = self.__soft_selection_weight.influence()
+        if not influence:
+            _logger.error("Specify a target influence.")
+            return
+
+        settings: Settings = self.tool_settings()
+        assign_soft_selection_weights(
+            influence,
+            mode=settings.soft_select_mode.value(),
+            weight=settings.soft_select_weight.value(),
+        )
 
 
 # TODO: Consider moving to amaterasu.base (e.g., dcc.node or dcc.openmaya). ???
@@ -2531,6 +2668,399 @@ def replace_influences(
             _logger.info(
                 "Replaced influences on %d point(s): %s",
                 replaced_count,
+                shape,
+            )
+
+    if added_any_influence:
+        refresh_paint_skin_weights_ui()
+
+    return processed
+
+
+# TODO: Consider moving to amaterasu.base (e.g., dcc.skin).
+def _extract_weighted_points(
+    sel_list: OpenMaya.MSelectionList,
+    weights_by_shape: dict[str, dict[str, float]],
+) -> None:
+    """Extracts deformable components and soft selection weights from a list.
+
+    Args:
+        sel_list (OpenMaya.MSelectionList): Selection list from MRichSelection.
+        weights_by_shape (dict[str, dict[str, float]]): Output mapping of
+            full shape path to ``{component_name: soft_weight}``.
+    """
+    for i in range(sel_list.length()):
+        dag_path: OpenMaya.MDagPath
+        comp: OpenMaya.MObject
+        dag_path, comp = sel_list.getComponent(i)
+        if comp.isNull():
+            continue
+
+        shape_dag: OpenMaya.MDagPath = to_shape_dag_path(dag_path)
+        shape_path: str = shape_dag.fullPathName()
+        shape_weights: dict[str, float] = weights_by_shape.setdefault(
+            shape_path, {}
+        )
+        api_type: int = comp.apiType()
+
+        if api_type in (
+            OpenMaya.MFn.kMeshVertComponent,
+            OpenMaya.MFn.kCurveCVComponent,
+        ):
+            tag: str = (
+                "vtx" if api_type == OpenMaya.MFn.kMeshVertComponent else "cv"
+            )
+            fn_single: OpenMaya.MFnSingleIndexedComponent = (
+                OpenMaya.MFnSingleIndexedComponent(comp)
+            )
+            has_weights: bool = fn_single.hasWeights
+            for j in range(fn_single.elementCount):
+                idx: int = fn_single.element(j)
+                soft_w: float = (
+                    fn_single.weight(j).influence if has_weights else 1.0
+                )
+                if soft_w <= 0.0:
+                    continue
+
+                point: str = f"{shape_path}.{tag}[{idx}]"
+                shape_weights[point] = max(
+                    shape_weights.get(point, 0.0), soft_w
+                )
+
+        elif api_type == OpenMaya.MFn.kSurfaceCVComponent:
+            fn_double: OpenMaya.MFnDoubleIndexedComponent = (
+                OpenMaya.MFnDoubleIndexedComponent(comp)
+            )
+            has_weights = fn_double.hasWeights
+            for j in range(fn_double.elementCount):
+                u_idx: int
+                v_idx: int
+                u_idx, v_idx = fn_double.getElement(j)
+                soft_w = fn_double.weight(j).influence if has_weights else 1.0
+                if soft_w <= 0.0:
+                    continue
+
+                point = f"{shape_path}.cv[{u_idx}][{v_idx}]"
+                shape_weights[point] = max(
+                    shape_weights.get(point, 0.0), soft_w
+                )
+
+        elif api_type == OpenMaya.MFn.kLatticeComponent:
+            fn_triple: OpenMaya.MFnTripleIndexedComponent = (
+                OpenMaya.MFnTripleIndexedComponent(comp)
+            )
+            has_weights = fn_triple.hasWeights
+            for j in range(fn_triple.elementCount):
+                s_idx: int
+                t_idx: int
+                u_idx = 0
+                s_idx, t_idx, u_idx = fn_triple.getElement(j)
+                soft_w = fn_triple.weight(j).influence if has_weights else 1.0
+                if soft_w <= 0.0:
+                    continue
+
+                point = f"{shape_path}.pt[{s_idx}][{t_idx}][{u_idx}]"
+                shape_weights[point] = max(
+                    shape_weights.get(point, 0.0), soft_w
+                )
+
+
+# TODO: Consider moving to amaterasu.base (e.g., dcc.skin).
+def _collect_soft_selection_by_shape() -> dict[str, dict[str, float]]:
+    """Collects deformable points and their soft selection weights per shape.
+
+    Converts polygon edges, faces, UVs, and vertex-faces to vertices
+    temporarily so Maya evaluates soft selection falloff identically to a
+    vertex selection, then restores the original selection.
+
+    Returns:
+        dict[str, dict[str, float]]: Mapping of full shape paths to
+            ``{component_name: soft_weight}``.
+    """
+    original_selection: list[str] = cmds.ls(selection=True)
+    if not original_selection:
+        return {}
+
+    flat_selection: list[str] = cmds.ls(selection=True, flatten=True)
+    poly_components: list[str] = []
+    other_components: list[str] = []
+    for item in flat_selection:
+        if "." not in item:
+            continue
+
+        if any(tag in item for tag in (".e[", ".f[", ".map[", ".vtxFace[")):
+            poly_components.append(item)
+        else:
+            other_components.append(item)
+
+    switched_selection: bool = False
+    weights_by_shape: dict[str, dict[str, float]] = {}
+
+    try:
+        if poly_components:
+            converted: list[str] = dcc.mesh.to_vertex(poly_components)
+            targets: list[str] = list(
+                dict.fromkeys(converted + other_components)
+            )
+            if not targets:
+                return {}
+
+            cmds.select(*targets, replace=True)
+            switched_selection = True
+
+        rich_sel: OpenMaya.MRichSelection = OpenMaya.MGlobal.getRichSelection()
+        _extract_weighted_points(rich_sel.getSelection(), weights_by_shape)
+        try:
+            _extract_weighted_points(rich_sel.getSymmetry(), weights_by_shape)
+        except RuntimeError:
+            pass
+
+    finally:
+        if switched_selection:
+            cmds.select(*original_selection, replace=True)
+
+    return {
+        shape: point_map
+        for shape, point_map in weights_by_shape.items()
+        if point_map
+    }
+
+
+# TODO: Consider moving to amaterasu.base (e.g., dcc.skin).
+def _compute_soft_selection_weight_updates(
+    weights: list[float],
+    locked_flags: list[bool],
+    target_idx: int,
+    soft_weight: float,
+    strength: float,
+    mode: int,
+) -> tuple[list[tuple[int, float]], bool]:
+    """Computes weight updates for a single point from soft selection.
+
+    Preserves other locked influences and rescales only active unlocked
+    influences so unrelated zero-weight influences never receive leaked weight.
+
+    Args:
+        weights (list[float]): Current influence weight values for the point.
+        locked_flags (list[bool]): Lock status corresponding to each influence.
+        target_idx (int): Index of the target influence receiving weights.
+        soft_weight (float): Soft selection falloff value (0.0 to 1.0).
+        strength (float): Weight multiplier value (0.0 to 1.0).
+        mode (int): Assignment mode (0: Replace, 1: Add).
+
+    Returns:
+        tuple[list[tuple[int, float]], bool]: A tuple containing:
+            - List of (influence_index, new_weight) updates, or empty if no
+              change is required.
+            - True if the point was skipped because remaining weight could not
+              be redistributed without leaking, False otherwise.
+    """
+    if soft_weight <= 0.0:
+        return [], False
+
+    delta: float = soft_weight * strength
+    if mode == 1 and delta <= 0.0:
+        return [], False
+
+    other_locked_sum: float = 0.0
+    other_unlocked: list[tuple[int, float]] = []
+    for idx, (val, is_locked) in enumerate(zip(weights, locked_flags)):
+        if idx == target_idx or val <= 0.0:
+            continue
+
+        if is_locked:
+            other_locked_sum += val
+        else:
+            other_unlocked.append((idx, val))
+
+    available: float = max(0.0, 1.0 - other_locked_sum)
+    current_target: float = weights[target_idx]
+    desired: float = (
+        min(available, current_target + delta)
+        if mode == 1
+        else min(available, delta)
+    )
+    if abs(desired - current_target) <= 1e-7:
+        return [], False
+
+    remaining: float = max(0.0, available - desired)
+    other_unlocked_sum: float = sum(val for _, val in other_unlocked)
+
+    if remaining > 1e-6 and other_unlocked_sum <= 0.0:
+        return [], True
+
+    updates: list[tuple[int, float]] = [(target_idx, desired)]
+    if other_unlocked:
+        if remaining <= 0.0:
+            for idx, _ in other_unlocked:
+                updates.append((idx, 0.0))
+        else:
+            ordered_others: list[tuple[int, float]] = sorted(
+                other_unlocked, key=lambda pair: pair[1], reverse=True
+            )
+            distributed: float = 0.0
+            for idx, val in ordered_others[1:]:
+                scaled: float = remaining * (val / other_unlocked_sum)
+                distributed += scaled
+                updates.append((idx, scaled))
+
+            top_idx: int = ordered_others[0][0]
+            updates.append((top_idx, max(0.0, remaining - distributed)))
+
+    return updates, False
+
+
+# TODO: Consider moving to amaterasu.base (e.g., dcc.skin).
+def assign_soft_selection_weights(
+    influence: str,
+    mode: int = 0,
+    weight: float = 1.0,
+) -> bool:
+    """Assigns skin weights to a target influence using soft selection falloff.
+
+    Automatically adds the target influence to affected skinClusters if
+    missing, preserves other locked influences without leaking to unrelated
+    influences, and temporarily unlocks the target influence if locked.
+
+    Args:
+        influence (str): The target influence node name.
+        mode (int, optional): Assignment mode (0: Replace, 1: Add).
+            Defaults to 0.
+        weight (float, optional): Weight multiplier applied to soft selection
+            falloff values (0.0 to 1.0). Defaults to 1.0.
+
+    Returns:
+        bool: True if at least one point was updated, False otherwise.
+    """
+    matches: list[str] = (
+        cmds.ls(influence, long=True) or [] if "." not in influence else []
+    )
+    if len(matches) != 1:
+        _logger.error(
+            "Target influence is missing or not unique: %s", influence
+        )
+        return False
+
+    target_long: str = matches[0]
+    weights_by_shape: dict[str, dict[str, float]] = (
+        _collect_soft_selection_by_shape()
+    )
+    if not weights_by_shape:
+        _logger.error("Select deformable components with soft selection.")
+        return False
+
+    processed: bool = False
+    added_any_influence: bool = False
+
+    for shape, point_weights in weights_by_shape.items():
+        skin_cluster: str = find_related_skin_cluster(shape)
+        if not skin_cluster:
+            _logger.warning("Could not find skinCluster: %s", shape)
+            continue
+
+        influences: list[str] = (
+            cmds.skinCluster(skin_cluster, query=True, influence=True) or []  # type: ignore
+        )
+        infl_longs: list[str] = (
+            cmds.ls(*influences, long=True) if influences else []
+        )
+        if target_long not in infl_longs:
+            cmds.skinCluster(
+                skin_cluster,
+                edit=True,
+                dropoffRate=4.0,
+                useGeometry=True,
+                polySmoothness=0,
+                nurbsSamples=10,
+                lockWeights=False,
+                weight=0.0,
+                addInfluence=[target_long],
+            )
+            added_any_influence = True
+            influences = (
+                cmds.skinCluster(skin_cluster, query=True, influence=True) or []  # type: ignore
+            )
+            infl_longs = cmds.ls(*influences, long=True)
+
+        if target_long not in infl_longs:
+            continue
+
+        target_idx: int = infl_longs.index(target_long)
+        locked_flags: list[bool] = [
+            bool(
+                cmds.objExists(f"{infl}.lockInfluenceWeights")
+                and cmds.getAttr(f"{infl}.lockInfluenceWeights")
+            )
+            for infl in influences
+        ]
+
+        target_lock_attr: str = f"{target_long}.lockInfluenceWeights"
+        relock_target: bool = False
+        if cmds.objExists(target_lock_attr) and cmds.getAttr(target_lock_attr):
+            cmds.setAttr(target_lock_attr, False)
+            relock_target = True
+
+        orig_nw: int = cmds.getAttr(f"{skin_cluster}.nw")
+        orig_envelope: float = cmds.getAttr(f"{skin_cluster}.envelope")
+        cmds.setAttr(f"{skin_cluster}.nw", 0)
+        cmds.setAttr(f"{skin_cluster}.envelope", 0)
+
+        updated_count: int = 0
+        skipped_count: int = 0
+        try:
+            for point, soft_w in point_weights.items():
+                current_weights: list[float] = cmds.skinPercent(
+                    skin_cluster, point, query=True, value=True
+                )  # type: ignore
+                updates: list[tuple[int, float]]
+                skipped: bool
+                updates, skipped = _compute_soft_selection_weight_updates(
+                    current_weights,
+                    locked_flags,
+                    target_idx,
+                    soft_w,
+                    weight,
+                    mode,
+                )
+                if skipped:
+                    skipped_count += 1
+                    continue
+
+                if not updates:
+                    continue
+
+                transform_values: list[tuple[str, float]] = [
+                    (influences[idx], val) for idx, val in updates
+                ]
+                cmds.skinPercent(
+                    skin_cluster,
+                    point,
+                    normalize=False,
+                    relative=False,
+                    transformValue=transform_values,
+                )
+                updated_count += 1
+
+        finally:
+            if relock_target:
+                cmds.setAttr(target_lock_attr, True)
+
+            cmds.setAttr(f"{skin_cluster}.envelope", orig_envelope)
+            cmds.setAttr(f"{skin_cluster}.nw", orig_nw)
+
+        if skipped_count:
+            _logger.warning(
+                "Skipped %d point(s) with no unlocked fallback influence: %s",
+                skipped_count,
+                shape,
+            )
+
+        if updated_count:
+            processed = True
+            _logger.info(
+                "Assigned soft selection weights to %d point(s): %s -> %s",
+                updated_count,
+                influence,
                 shape,
             )
 
