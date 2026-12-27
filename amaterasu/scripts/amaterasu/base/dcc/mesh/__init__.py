@@ -24,62 +24,59 @@ and edge/face/vertex evaluations from its internal modules for convenient access
 """
 
 from __future__ import annotations
+
 from amaterasu.base.dcc.mesh.component import (
-    to_vertex,
-    to_edge,
-    to_contained_edge,
-    to_face,
-    to_vertex_face,
-    to_uv,
-    to_border_uv,
-    to_uv_border_edges,
-    group_by_node,
     get_index,
+    group_by_node,
+    to_border_uv,
+    to_contained_edge,
+    to_edge,
+    to_face,
+    to_uv,
+    to_uv_border_edges,
+    to_vertex,
+    to_vertex_face,
 )
 from amaterasu.base.dcc.mesh.edge import (
+    edge_length_2d,
+    edge_length_3d,
     get_crease_edges,
     get_hard_edges,
     get_nth_edges,
-    edge_length_2d,
-    edge_length_3d,
 )
 from amaterasu.base.dcc.mesh.face import (
-    get_hard_edge_shells,
     duplicate_faces,
     extract_faces,
     face_normals,
+    get_hard_edge_shells,
 )
-from amaterasu.base.dcc.mesh.uv import get_inverted_uv_faces
 from amaterasu.base.dcc.mesh.material import get_shading_groups
 from amaterasu.base.dcc.mesh.node import get_polygon_transforms
+from amaterasu.base.dcc.mesh.uv import get_inverted_uv_faces
+from amaterasu.base.dcc.mesh.vertex import closest_vertex_ids
 
 __all__: list[str] = [
-    # component
-    "to_vertex",
-    "to_edge",
-    "to_contained_edge",
-    "to_face",
-    "to_vertex_face",
-    "to_uv",
-    "to_border_uv",
-    "to_uv_border_edges",
-    "group_by_node",
-    "get_index",
-    # edge
-    "get_crease_edges",
-    "get_hard_edges",
-    "get_nth_edges",
+    "closest_vertex_ids",
+    "duplicate_faces",
     "edge_length_2d",
     "edge_length_3d",
-    # face
-    "get_hard_edge_shells",
-    "duplicate_faces",
     "extract_faces",
     "face_normals",
-    # uv
+    "get_crease_edges",
+    "get_hard_edge_shells",
+    "get_hard_edges",
+    "get_index",
     "get_inverted_uv_faces",
-    # material
-    "get_shading_groups",
-    # node
+    "get_nth_edges",
     "get_polygon_transforms",
+    "get_shading_groups",
+    "group_by_node",
+    "to_border_uv",
+    "to_contained_edge",
+    "to_edge",
+    "to_face",
+    "to_uv",
+    "to_uv_border_edges",
+    "to_vertex",
+    "to_vertex_face",
 ]

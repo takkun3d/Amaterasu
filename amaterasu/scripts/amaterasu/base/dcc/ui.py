@@ -25,7 +25,9 @@ widget instances using OpenMayaUI.MQtUtil.
 """
 
 from typing import TypeVar
+
 from maya import OpenMayaUI, cmds, mel
+
 from amaterasu.base.qt import QtCore, QtWidgets, wrap_instance
 
 T = TypeVar("T", bound=QtCore.QObject)
@@ -111,3 +113,18 @@ def add_widget_to_maya(widget: QtWidgets.QWidget, parent_name: str) -> None:
     ptr: int = int(OpenMayaUI.MQtUtil.findControl(widget.objectName()))
     parent_ptr: int = int(OpenMayaUI.MQtUtil.findLayout(parent_name))
     OpenMayaUI.MQtUtil.addWidgetToMayaLayout(ptr, parent_ptr)
+
+
+def refresh_paint_skin_weights_ui() -> None:
+    """Reopens the Paint Skin Weights Tool options if it is currently visible."""
+    if not cmds.workspaceControl("ToolSettings", exists=True):
+        return
+
+    if not cmds.workspaceControl("ToolSettings", query=True, visible=True):
+        return
+
+    current_ctx: str = cmds.currentCtx()
+    if cmds.contextInfo(current_ctx, query=True, c=True) != "artAttrSkin":
+        return
+
+    mel.eval("ArtPaintSkinWeightsToolOptions;")
