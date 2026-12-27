@@ -21,9 +21,7 @@
 
 from __future__ import annotations
 
-import json
 import os
-from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
 from maya import cmds, mel
@@ -36,7 +34,6 @@ __version__: str = "1.50"
 _logger: utils.Logger = utils.get_logger(__product__)
 
 ICON_SIZE: QtCore.QSize = QtCore.QSize(24, 24)
-MIRROR_MODES: tuple[str, str, str] = ("XY", "YZ", "XZ")
 SOFT_SELECT_MODES: tuple[str, str] = ("Replace", "Add")
 
 
@@ -257,7 +254,7 @@ class MirrorSkinWeightWidget(QtWidgets.QWidget):
         main_layout.addLayout(form_layout)
 
         self.__across: QtWidgets.QComboBox = QtWidgets.QComboBox(self)
-        self.__across.addItems(MIRROR_MODES)
+        self.__across.addItems(dcc.skin.MIRROR_MODES)
         form_layout.addRow(widgets.FormLabel("Across"), self.__across)
 
         self.__direction: QtWidgets.QCheckBox = QtWidgets.QCheckBox(
@@ -825,25 +822,41 @@ class UtilitiesWidget(QtWidgets.QWidget):
             _logger.error("Select at least one skinned object.")
             return
 
-        select_bound_influences(selection)
+        influences: list[str] = dcc.skin.bound_influences(selection)
+        if not influences:
+            _logger.warning("No bound influences found for selection.")
+        else:
+            cmds.select(*influences, replace=True)
 
     @dcc.undo
     def lock_influences(self) -> None:
         """Locks influence weights for selected targets or all scene joints."""
         selection: list[str] = cmds.ls(selection=True)
-        set_influences_locked(True, selection or None)
+        result: bool = dcc.skin.set_influences_locked(True, selection or None)
+        if not result:
+            _logger.warning("No joints or skinned objects found in selection.")
+
+        dcc.refresh_paint_skin_weights_ui()
 
     @dcc.undo
     def unlock_influences(self) -> None:
         """Unlocks influence weights for selected targets or all joints."""
         selection: list[str] = cmds.ls(selection=True)
-        set_influences_locked(False, selection or None)
+        result: bool = dcc.skin.set_influences_locked(False, selection or None)
+        if not result:
+            _logger.warning("No joints or skinned objects found in selection.")
+
+        dcc.refresh_paint_skin_weights_ui()
 
     @dcc.undo
     def invert_influences_lock(self) -> None:
         """Inverts influence weight locks for selected targets or all joints."""
         selection: list[str] = cmds.ls(selection=True)
-        invert_influences_lock(selection or None)
+        result: bool = dcc.skin.invert_influences_lock(selection or None)
+        if not result:
+            _logger.warning("No joints or skinned objects found in selection.")
+
+        dcc.refresh_paint_skin_weights_ui()
 
     @dcc.undo
     def add_influence(self) -> None:
@@ -880,7 +893,7 @@ class UtilitiesWidget(QtWidgets.QWidget):
             _logger.error("No skinned objects are selected.")
             return
 
-        result: QtWidgets.QMessageBox.StandardButton = (
+        reply: QtWidgets.QMessageBox.StandardButton = (
             QtWidgets.QMessageBox.warning(
                 self,
                 __product__,
@@ -889,10 +902,11 @@ class UtilitiesWidget(QtWidgets.QWidget):
                 | QtWidgets.QMessageBox.StandardButton.Cancel,
             )
         )
-        if result != QtWidgets.QMessageBox.StandardButton.Ok:
+        if reply != QtWidgets.QMessageBox.StandardButton.Ok:
             return
 
-        remove_unused_influences(selection)
+        result: utils.Result = dcc.skin.remove_unused_influences(selection)
+        result.log(_logger)
 
     @dcc.undo
     def copy_vertex_weights(self) -> None:
@@ -914,7 +928,8 @@ class UtilitiesWidget(QtWidgets.QWidget):
             )
             return
 
-        average_skin_weights(selection)
+        result: utils.Result = dcc.skin.average_skin_weights(selection)
+        result.log(_logger)
 
     @dcc.undo
     def go_to_bind_pose(self) -> None:
@@ -924,7 +939,9 @@ class UtilitiesWidget(QtWidgets.QWidget):
             _logger.error("Select joints or skinned objects to restore pose.")
             return
 
-        go_to_bind_pose(selection)
+        result: bool = dcc.skin.go_to_bind_pose(selection)
+        if not result:
+            _logger.error("No joints or skinned objects found in selection.")
 
     @dcc.undo
     def import_weights_dialog(self) -> None:
@@ -943,8 +960,11 @@ class UtilitiesWidget(QtWidgets.QWidget):
         if not filename:
             return
 
-        if import_skin_weights(selection[0], filename):
-            _logger.info("Done.")
+        result: utils.Result = dcc.skin.import_skin_weights(
+            selection[0],
+            filename,
+        )
+        result.log(_logger)
 
     @dcc.undo
     def batch_import_weights_dialog(self) -> None:
@@ -962,16 +982,18 @@ class UtilitiesWidget(QtWidgets.QWidget):
         if not dirname:
             return
 
+        result: utils.Result = utils.Result()
         for node in selection:
             safe_name: str = _sanitize_filename(node)
             filename: str = os.path.join(dirname, f"{safe_name}.swd")
             if not os.path.exists(filename):
-                _logger.warning("Could not find weight data: %s", node)
+                result.add_failure(node, "Could not find weight data.")
                 continue
 
-            import_skin_weights(node, filename)
+            r: utils.Result = dcc.skin.import_skin_weights(node, filename)
+            result.merge(r)
 
-        _logger.info("Done.")
+        result.log(_logger)
 
     def export_weights_dialog(self) -> None:
         """Prompts for a file and exports skin weights from the selected node."""
@@ -989,8 +1011,11 @@ class UtilitiesWidget(QtWidgets.QWidget):
         if not filename:
             return
 
-        if export_skin_weights(selection[0], filename):
-            _logger.info("Done.")
+        result: utils.Result = dcc.skin.export_skin_weights(
+            selection[0],
+            filename,
+        )
+        result.log(_logger)
 
     def batch_export_weights_dialog(self) -> None:
         """Prompts for a folder and batch exports weights for selected nodes."""
@@ -1007,12 +1032,14 @@ class UtilitiesWidget(QtWidgets.QWidget):
         if not dirname:
             return
 
+        result: utils.Result = utils.Result()
         for node in selection:
             safe_name: str = _sanitize_filename(node)
             filename: str = os.path.join(dirname, f"{safe_name}.swd")
-            export_skin_weights(node, filename)
+            r: utils.Result = dcc.skin.export_skin_weights(node, filename)
+            result.merge(r)
 
-        _logger.info("Done.")
+        result.log(_logger)
 
     def open_component_editor(self) -> None:
         """Opens the Maya Component Editor."""
@@ -1295,11 +1322,16 @@ class MainWindow(framework.ToolWindow[Settings]):
             return
 
         settings: Settings = self.tool_settings()
-        select_masked_transfer_vertices(
+        result: utils.DataResult[list[str]] = dcc.skin.masked_transfer_vertices(
             sources,
             destinations,
             settings.threshold.value(),
         )
+        if not result.value():
+            cmds.select(clear=True)
+            result.log(_logger)
+        else:
+            cmds.select(*result.value(), replace=True)
 
     @dcc.undo
     def apply_transfer(self) -> None:
@@ -1316,13 +1348,19 @@ class MainWindow(framework.ToolWindow[Settings]):
             return
 
         if not is_proximity:
-            transfer_skin_weight(sources[0], destinations)
+            result: utils.Result = dcc.skin.transfer_skin_weight(
+                sources[0],
+                destinations,
+            )
+
         else:
-            masked_transfer_skin_weight(
+            result = dcc.skin.masked_transfer_skin_weight(
                 sources,
                 destinations,
                 settings.threshold.value(),
             )
+
+        result.log(_logger)
 
     @dcc.undo
     def apply_mirror(self) -> None:
@@ -1348,9 +1386,10 @@ class MainWindow(framework.ToolWindow[Settings]):
             ]
             components: list[str] = [item for item in selection if "." in item]
             src_override: str | None = transforms[0] if transforms else None
-            mirror_component_skin_weights(
+            result: utils.Result = dcc.skin.mirror_component_skin_weights(
                 components, across, direction, src=src_override
             )
+            result.log(_logger)
             return
 
         transforms = cmds.ls(selection=True, exactType="transform")
@@ -1360,7 +1399,13 @@ class MainWindow(framework.ToolWindow[Settings]):
 
         src: str = transforms[0]
         dst: str = transforms[1] if len(transforms) > 1 else transforms[0]
-        mirror_skin_weight(src, dst, across, direction)
+        result = dcc.skin.mirror_skin_weight(
+            src,
+            dst,
+            across,
+            direction,
+        )
+        result.log(_logger)
 
     @dcc.undo
     def apply_round(self) -> None:
@@ -1375,7 +1420,11 @@ class MainWindow(framework.ToolWindow[Settings]):
             return
 
         settings: Settings = self.tool_settings()
-        round_skin_weights(selection, settings.round_decimals.value())
+        result: utils.Result = dcc.skin.round_skin_weights(
+            selection,
+            settings.round_decimals.value(),
+        )
+        result.log(_logger)
 
     @dcc.undo
     def preview_exceeding_influences(self) -> None:
@@ -1395,7 +1444,14 @@ class MainWindow(framework.ToolWindow[Settings]):
             if settings.from_skin_cluster.value()
             else settings.max_influences.value()
         )
-        select_exceeding_max_influences(selection, limit)
+        result: utils.DataResult[list[str]] = dcc.skin.exceeding_max_influences(
+            selection, limit
+        )
+        if not result.value():
+            cmds.select(clear=True)
+            result.log(_logger)
+        else:
+            cmds.select(*result.value(), replace=True)
 
     @dcc.undo
     def apply_limit_max_influences(self) -> None:
@@ -1415,7 +1471,8 @@ class MainWindow(framework.ToolWindow[Settings]):
             if settings.from_skin_cluster.value()
             else settings.max_influences.value()
         )
-        limit_max_influences(selection, limit)
+        result: utils.Result = dcc.skin.limit_max_influences(selection, limit)
+        result.log(_logger)
 
     @dcc.undo
     def apply_replace_influences(self) -> None:
@@ -1439,7 +1496,13 @@ class MainWindow(framework.ToolWindow[Settings]):
             )
             return
 
-        replace_influences(selection, sources, destinations)
+        result: utils.Result = dcc.skin.replace_influences(
+            selection,
+            sources,
+            destinations,
+        )
+        result.log(_logger)
+        dcc.refresh_paint_skin_weights_ui()
 
     @dcc.undo
     def apply_soft_selection_weights(self) -> None:
@@ -1452,1428 +1515,13 @@ class MainWindow(framework.ToolWindow[Settings]):
             return
 
         settings: Settings = self.tool_settings()
-        assign_soft_selection_weights(
+        result: utils.Result = dcc.skin.assign_soft_selection_weights(
             influence,
             mode=settings.soft_select_mode.value(),
             weight=settings.soft_select_weight.value(),
         )
-
-
-# TODO: Consider moving to amaterasu.base (e.g., dcc.skin).
-def find_related_skin_cluster(skin_object: str) -> str:
-    """Finds the skinCluster node bound to the specified object.
-
-    Args:
-        skin_object (str): The transform or shape node name.
-
-    Returns:
-        str: The related skinCluster node name, or an empty string if none is
-            found.
-    """
-    skin_shape: str = ""
-    hidden_shape: str = ""
-
-    cp_test: list[str] = (
-        cmds.ls(skin_object, type="controlPoint", long=True) or []
-    )
-    if cp_test:
-        skin_shape = cp_test[0]
-    else:
-        relatives: list[str] = (
-            cmds.listRelatives(skin_object, shapes=True, fullPath=True) or []
-        )
-        for rel in relatives:
-            if not cmds.ls(rel, type="controlPoint"):
-                continue
-
-            if cmds.getAttr(f"{rel}.intermediateObject"):
-                continue
-
-            if not cmds.getAttr(f"{rel}.visibility"):
-                hidden_shape = rel
-                continue
-
-            skin_shape = rel
-            break
-
-    if not skin_shape:
-        if not hidden_shape:
-            return ""
-        skin_shape = hidden_shape
-
-    clusters: list[str] = cmds.ls(type="skinCluster")
-    for cluster in clusters:
-        geometries: list[str] = (
-            cmds.skinCluster(cluster, query=True, geometry=True) or []  # type: ignore
-        )
-        if not geometries:
-            continue
-
-        long_geometries: list[str] = cmds.ls(*geometries, long=True)
-        if skin_shape in long_geometries:
-            return cluster
-
-    return ""
-
-
-# TODO: Consider moving to amaterasu.base (e.g., dcc.skin).
-def unused_influences(skin_cluster: str) -> list[str]:
-    """Returns influences in the skinCluster that have no weights assigned.
-
-    Args:
-        skin_cluster (str): The skinCluster node name.
-
-    Returns:
-        list[str]: A list of unused influence node names.
-    """
-    influences: list[str] = (
-        cmds.skinCluster(skin_cluster, query=True, influence=True) or []  # type: ignore
-    )
-    weighted: set[str] = set(
-        cmds.skinCluster(skin_cluster, query=True, weightedInfluence=True) or []  # type: ignore
-    )
-    return [infl for infl in influences if infl not in weighted]
-
-
-# TODO: Consider moving to amaterasu.base (e.g., dcc.skin).
-def _get_deformable_points(shape: str) -> list[str]:
-    """Returns flattened component names for a supported deformable shape.
-
-    Args:
-        shape (str): The shape node name.
-
-    Returns:
-        list[str]: Flattened list of component names, or an empty list if
-            unsupported.
-    """
-    object_type: str = cmds.objectType(shape)  # type: ignore
-    component_map: dict[str, str] = {
-        "mesh": f"{shape}.vtx[*]",
-        "nurbsSurface": f"{shape}.cv[*][*]",
-        "nurbsCurve": f"{shape}.cv[*]",
-        "lattice": f"{shape}.pt[*][*][*]",
-    }
-    pattern: str | None = component_map.get(object_type)
-    if not pattern:
-        return []
-
-    return cmds.ls(pattern, flatten=True)
-
-
-# TODO: Consider moving to amaterasu.base (e.g., dcc.skin).
-def _collect_target_influences(nodes: list[str]) -> list[str]:
-    """Collects unique influences from joints or skinned objects.
-
-    Args:
-        nodes (list[str]): Transform, shape, or joint node names.
-
-    Returns:
-        list[str]: Deduplicated list of resolved influence node names.
-    """
-    influences: list[str] = []
-    for node in nodes:
-        if cmds.nodeType(node) == "joint":
-            influences.append(node)
-            continue
-
-        skin_cluster: str = find_related_skin_cluster(node)
-        if skin_cluster:
-            bound: list[str] = (
-                cmds.skinCluster(skin_cluster, query=True, influence=True) or []  # type: ignore
-            )
-            influences.extend(bound)
-
-    return list(dict.fromkeys(influences))
-
-
-# TODO: Consider moving to amaterasu.base (e.g., dcc.skin).
-def _ensure_destination_skin_cluster(src_skin_cluster: str, dst: str) -> str:
-    """Ensures the destination node has a skinCluster with matching influences.
-
-    Creates a new skinCluster matching the source settings if none exists, and
-    adds any missing influences from the source skinCluster.
-
-    Args:
-        src_skin_cluster (str): The source skinCluster node name.
-        dst (str): The destination transform node name.
-
-    Returns:
-        str: The destination skinCluster node name, or an empty string if the
-            destination has no shape node.
-    """
-    shapes: list[str] = (
-        cmds.listRelatives(dst, shapes=True, noIntermediate=True, path=True)
-        or []
-    )
-    if not shapes:
-        return ""
-
-    src_influences: list[str] = (
-        cmds.skinCluster(src_skin_cluster, query=True, influence=True) or []  # type: ignore
-    )
-    dst_skin_cluster: str = find_related_skin_cluster(shapes[0])
-    if not dst_skin_cluster:
-        skinning_method: int = cmds.getAttr(f"{src_skin_cluster}.skm")
-        dropoff_rate: float = cmds.getAttr(f"{src_skin_cluster}.dr")
-        maintain_max_influences: int = cmds.getAttr(f"{src_skin_cluster}.mmi")
-        max_influences: int = cmds.getAttr(f"{src_skin_cluster}.mi")
-        normalize_weights: int = cmds.getAttr(f"{src_skin_cluster}.nw")
-
-        temp: list[str] = cmds.skinCluster(
-            dst,  # type: ignore
-            src_influences,  # type: ignore
-            obeyMaxInfluences=maintain_max_influences,  # type: ignore
-            maximumInfluences=max_influences,
-            dropoffRate=dropoff_rate,
-            skinMethod=skinning_method,
-            normalizeWeights=normalize_weights,
-            toSelectedBones=True,
-        )
-        dst_skin_cluster = temp[0]
-
-    dst_influences: list[str] = (
-        cmds.skinCluster(dst_skin_cluster, query=True, influence=True) or []  # type: ignore
-    )
-    src_long: set[str] = (
-        set(cmds.ls(*src_influences, long=True)) if src_influences else set()
-    )
-    dst_long: set[str] = (
-        set(cmds.ls(*dst_influences, long=True)) if dst_influences else set()
-    )
-    diff_influences: list[str] = list(src_long - dst_long)
-    if diff_influences:
-        cmds.skinCluster(
-            dst_skin_cluster,
-            edit=True,
-            dropoffRate=4.0,
-            useGeometry=True,
-            polySmoothness=0,
-            nurbsSamples=10,
-            lockWeights=False,
-            weight=0.0,
-            addInfluence=diff_influences,
-        )
-
-    return dst_skin_cluster
-
-
-# TODO: Consider moving to amaterasu.base (e.g., dcc.skin).
-def set_influences_locked(
-    locked: bool,
-    nodes: list[str] | None = None,
-) -> None:
-    """Sets the lockInfluenceWeights attribute on target or all scene joints.
-
-    When nodes are provided, locks or unlocks selected joints and influences
-    bound to selected skinned objects. When None, applies to all scene joints.
-
-    Args:
-        locked (bool): True to lock influence weights, False to unlock.
-        nodes (list[str] | None, optional): Target joints or skinned objects.
-            Defaults to None (all scene joints).
-    """
-    if nodes:
-        targets: list[str] = _collect_target_influences(nodes)
-        if not targets:
-            _logger.warning("No joints or skinned objects found in selection.")
-            return
-    else:
-        targets = cmds.ls(type="joint")
-
-    for target in targets:
-        plug: str = f"{target}.lockInfluenceWeights"
-        if cmds.objExists(plug):
-            cmds.setAttr(plug, locked)
-
-    refresh_paint_skin_weights_ui()
-
-
-# TODO: Consider moving to amaterasu.base (e.g., dcc.skin).
-def invert_influences_lock(nodes: list[str] | None = None) -> None:
-    """Inverts lockInfluenceWeights on target influences or all scene joints.
-
-    When nodes are provided, inverts lock states for selected joints and
-    influences bound to selected skinned objects. When None, applies to all
-    scene joints.
-
-    Args:
-        nodes (list[str] | None, optional): Target joints or skinned objects.
-            Defaults to None (all scene joints).
-    """
-    if nodes:
-        targets: list[str] = _collect_target_influences(nodes)
-        if not targets:
-            _logger.warning("No joints or skinned objects found in selection.")
-            return
-    else:
-        targets = cmds.ls(type="joint")
-
-    for target in targets:
-        plug: str = f"{target}.lockInfluenceWeights"
-        if cmds.objExists(plug):
-            current: bool = bool(cmds.getAttr(plug))
-            cmds.setAttr(plug, not current)
-
-    refresh_paint_skin_weights_ui()
-
-
-# TODO: Consider moving to amaterasu.base (e.g., dcc.skin).
-def refresh_paint_skin_weights_ui() -> None:
-    """Reopens the Paint Skin Weights Tool options if it is currently visible."""
-    if not cmds.workspaceControl("ToolSettings", exists=True):
-        return
-
-    if not cmds.workspaceControl("ToolSettings", query=True, visible=True):
-        return
-
-    current_ctx: str = cmds.currentCtx()
-    if cmds.contextInfo(current_ctx, query=True, c=True) != "artAttrSkin":
-        return
-
-    mel.eval("ArtPaintSkinWeightsToolOptions;")
-
-
-# TODO: Consider moving to amaterasu.base (e.g., dcc.skin).
-def select_bound_influences(nodes: list[str]) -> list[str]:
-    """Selects all influences bound to the specified skinned objects.
-
-    Args:
-        nodes (list[str]): Transform or shape node names.
-
-    Returns:
-        list[str]: The list of selected influence node names.
-    """
-    influences: list[str] = []
-    for node in nodes:
-        skin_cluster: str = find_related_skin_cluster(node)
-        if not skin_cluster:
-            continue
-
-        bound: list[str] = (
-            cmds.skinCluster(skin_cluster, query=True, influence=True) or []  # type: ignore
-        )
-        influences.extend(bound)
-
-    unique_influences: list[str] = list(dict.fromkeys(influences))
-    if not unique_influences:
-        _logger.warning("No bound influences found for selection.")
-        return []
-
-    cmds.select(*unique_influences, replace=True)
-    return unique_influences
-
-
-# TODO: Consider moving to amaterasu.base (e.g., dcc.skin).
-def _average_points_weights(skin_cluster: str, points: list[str]) -> bool:
-    """Applies the average weight of the given points back to all of them.
-
-    Preserves locked influence weights on each point and distributes the
-    remaining weight proportionally across active unlocked influences without
-    leaking to unrelated influences.
-
-    Args:
-        skin_cluster (str): The target skinCluster node name.
-        points (list[str]): Flattened component names belonging to the skin.
-
-    Returns:
-        bool: True if weights were updated, False otherwise.
-    """
-    if len(points) < 2:
-        return False
-
-    influences: list[str] = (
-        cmds.skinCluster(skin_cluster, query=True, influence=True) or []  # type: ignore
-    )
-    if not influences:
-        return False
-
-    locked_flags: list[bool] = [
-        bool(
-            cmds.objExists(f"{infl}.lockInfluenceWeights")
-            and cmds.getAttr(f"{infl}.lockInfluenceWeights")
-        )
-        for infl in influences
-    ]
-
-    point_weights: list[list[float]] = []
-    unlocked_totals: list[float] = [0.0] * len(influences)
-    for point in points:
-        weights: list[float] = cmds.skinPercent(
-            skin_cluster,
-            point,
-            query=True,
-            value=True,
-        )  # type: ignore
-        point_weights.append(weights)
-        for idx, weight in enumerate(weights):
-            if not locked_flags[idx] and weight > 0.0:
-                unlocked_totals[idx] += weight
-
-    active_unlocked: list[tuple[int, float]] = [
-        (idx, total) for idx, total in enumerate(unlocked_totals) if total > 0.0
-    ]
-    if not active_unlocked:
-        return False
-
-    active_sum: float = sum(total for _, total in active_unlocked)
-    ratios: list[tuple[int, float]] = [
-        (idx, total / active_sum) for idx, total in active_unlocked
-    ]
-    has_locked: bool = any(locked_flags)
-
-    orig_nw: int = cmds.getAttr(f"{skin_cluster}.nw")
-    orig_envelope: float = cmds.getAttr(f"{skin_cluster}.envelope")
-    cmds.setAttr(f"{skin_cluster}.nw", 0)
-    cmds.setAttr(f"{skin_cluster}.envelope", 0)
-
-    try:
-        if not has_locked:
-            transform_values: list[tuple[str, float]] = [
-                (influences[idx], ratio) for idx, ratio in ratios
-            ]
-            for point in points:
-                cmds.skinPercent(
-                    skin_cluster,
-                    point,
-                    normalize=False,
-                    relative=False,
-                    transformValue=transform_values,
-                )
-
-        else:
-            for point, weights in zip(points, point_weights):
-                locked_sum: float = sum(
-                    weight
-                    for weight, is_locked in zip(weights, locked_flags)
-                    if is_locked
-                )
-                available: float = max(0.0, 1.0 - locked_sum)
-                transform_values = [
-                    (influences[idx], available * ratio)
-                    for idx, ratio in ratios
-                ]
-                cmds.skinPercent(
-                    skin_cluster,
-                    point,
-                    normalize=False,
-                    relative=False,
-                    transformValue=transform_values,
-                )
-
-    finally:
-        cmds.setAttr(f"{skin_cluster}.envelope", orig_envelope)
-        cmds.setAttr(f"{skin_cluster}.nw", orig_nw)
-
-    return True
-
-
-# TODO: Consider moving to amaterasu.base (e.g., dcc.skin).
-def average_skin_weights(nodes: list[str]) -> bool:
-    """Averages skin weights across selected components per skinned shape.
-
-    Supports vertex, edge, face, CV, lattice point, and full object selections.
-
-    Args:
-        nodes (list[str]): Selected transform, shape, or component names.
-
-    Returns:
-        bool: True if at least one shape was processed, False otherwise.
-    """
-    points_by_shape: dict[str, list[str]] = _collect_points_by_shape(nodes)
-    if not points_by_shape:
-        _logger.error("No deformable objects or components found.")
-        return False
-
-    processed: bool = False
-    for shape, points in points_by_shape.items():
-        if len(points) < 2:
-            _logger.warning("Select at least two points to average: %s", shape)
-            continue
-
-        skin_cluster: str = find_related_skin_cluster(shape)
-        if not skin_cluster:
-            _logger.warning("Could not find skinCluster: %s", shape)
-            continue
-
-        if _average_points_weights(skin_cluster, points):
-            processed = True
-            _logger.info("Averaged skin weights: %s", shape)
-
-    return processed
-
-
-# TODO: Consider moving to amaterasu.base (e.g., dcc.skin).
-def go_to_bind_pose(nodes: list[str]) -> bool:
-    """Restores the bind pose for joints or skinned objects.
-
-    Args:
-        nodes (list[str]): Joint or skinned object node names.
-
-    Returns:
-        bool: True if the bind pose was restored, False otherwise.
-    """
-    target_influences: list[str] = _collect_target_influences(nodes)
-    if not target_influences:
-        _logger.error("No joints or skinned objects found in selection.")
-        return False
-
-    try:
-        cmds.dagPose(*target_influences, restore=True, g=True, bindPose=True)
-
-    except RuntimeError as exc:
-        _logger.error("Failed to restore bind pose: %s", exc)
-        return False
-
-    return True
-
-
-# TODO: Consider moving to amaterasu.base (e.g., dcc.skin).
-def round_skin_weights(nodes: list[str], decimals: int = 3) -> bool:
-    """Rounds skin weights to the specified decimal places without leaking.
-
-    Supports both full object selections and component selections. Only
-    unlocked influences with existing non-zero weights are adjusted, and any
-    remainder is absorbed into the strongest active influence.
-
-    Args:
-        nodes (list[str]): Selected transform, shape, or component names.
-        decimals (int, optional): Number of decimal places to round to.
-            Defaults to 3.
-
-    Returns:
-        bool: True if at least one skinCluster was processed, False otherwise.
-    """
-    points_by_shape: dict[str, list[str]] = _collect_points_by_shape(nodes)
-    if not points_by_shape:
-        _logger.error("No deformable objects or components found.")
-        return False
-
-    processed: bool = False
-    for shape, points in points_by_shape.items():
-        skin_cluster: str = find_related_skin_cluster(shape)
-        if not skin_cluster:
-            _logger.warning("Could not find skinCluster: %s", shape)
-            continue
-
-        influences: list[str] = (
-            cmds.skinCluster(skin_cluster, query=True, influence=True) or []  # type: ignore
-        )
-        if not influences:
-            continue
-
-        locked_flags: list[bool] = [
-            bool(
-                cmds.objExists(f"{infl}.lockInfluenceWeights")
-                and cmds.getAttr(f"{infl}.lockInfluenceWeights")
-            )
-            for infl in influences
-        ]
-
-        orig_nw: int = cmds.getAttr(f"{skin_cluster}.nw")
-        orig_envelope: float = cmds.getAttr(f"{skin_cluster}.envelope")
-        cmds.setAttr(f"{skin_cluster}.nw", 0)
-        cmds.setAttr(f"{skin_cluster}.envelope", 0)
-
-        try:
-            for point in points:
-                weights: list[float] = cmds.skinPercent(
-                    skin_cluster, point, query=True, value=True
-                )  # type: ignore
-                updates: list[tuple[int, float]] = _round_weight_values(
-                    weights, locked_flags, decimals
-                )
-                if not updates:
-                    continue
-
-                transform_values: list[tuple[str, float]] = [
-                    (influences[idx], value) for idx, value in updates
-                ]
-                cmds.skinPercent(
-                    skin_cluster,
-                    point,
-                    normalize=False,
-                    relative=False,
-                    transformValue=transform_values,
-                )
-
-        finally:
-            cmds.setAttr(f"{skin_cluster}.envelope", orig_envelope)
-            cmds.setAttr(f"{skin_cluster}.nw", orig_nw)
-
-        processed = True
-        _logger.info("Rounded skin weights (%d decimals): %s", decimals, shape)
-
-    return processed
-
-
-# TODO: Consider moving to amaterasu.base (e.g., dcc.skin).
-def _collect_points_by_shape(nodes: list[str]) -> dict[str, list[str]]:
-    """Groups deformable points by shape node from objects or components.
-
-    Args:
-        nodes (list[str]): Selected transform, shape, or component names.
-
-    Returns:
-        dict[str, list[str]]: Mapping of full shape paths to deduplicated
-            component lists.
-    """
-    grouped: dict[str, list[str]] = {}
-    poly_components: list[str] = []
-    direct_components: list[str] = []
-    objects: list[str] = []
-
-    for item in nodes:
-        if "." not in item:
-            objects.append(item)
-        elif any(tag in item for tag in (".e[", ".f[", ".map[", ".vtxFace[")):
-            poly_components.append(item)
-        else:
-            direct_components.append(item)
-
-    if poly_components:
-        converted: list[str] = dcc.mesh.to_vertex(poly_components)
-        direct_components.extend(converted)
-
-    for comp in direct_components:
-        owner: str = comp.split(".")[0]
-        shapes: list[str] = cmds.listRelatives(
-            owner, shapes=True, noIntermediate=True, fullPath=True
-        ) or cmds.ls(owner, long=True)
-        if not shapes:
-            continue
-
-        grouped.setdefault(shapes[0], []).append(comp)
-
-    for obj in objects:
-        shapes = cmds.listRelatives(
-            obj, shapes=True, noIntermediate=True, fullPath=True
-        ) or cmds.ls(obj, type="controlPoint", long=True)
-        if not shapes:
-            continue
-
-        points: list[str] = _get_deformable_points(shapes[0])
-        if points:
-            grouped.setdefault(shapes[0], []).extend(points)
-
-    return {
-        shape: list(dict.fromkeys(points)) for shape, points in grouped.items()
-    }
-
-
-# TODO: Consider moving to amaterasu.base (e.g., dcc.skin).
-def _round_weight_values(
-    weights: list[float],
-    locked_flags: list[bool],
-    decimals: int,
-) -> list[tuple[int, float]]:
-    """Rounds active unlocked weights while preserving total weight of 1.0.
-
-    Only influences with non-zero weights and unlocked status are modified.
-    Any rounding remainder is absorbed by the largest active unlocked
-    influence so unrelated influences never receive leaked weights.
-
-    Args:
-        weights (list[float]): Current influence weight values for a point.
-        locked_flags (list[bool]): Lock status corresponding to each influence.
-        decimals (int): Number of decimal places to round to.
-
-    Returns:
-        list[tuple[int, float]]: List of (influence_index, rounded_weight)
-            pairs for active unlocked influences.
-    """
-    quant: Decimal = Decimal(1) if decimals <= 0 else Decimal(f"1e-{decimals}")
-    locked_sum: Decimal = Decimal(0)
-    active_unlocked: list[tuple[int, Decimal]] = []
-
-    for idx, (weight, is_locked) in enumerate(zip(weights, locked_flags)):
-        dec_weight: Decimal = Decimal(str(weight))
-        if is_locked:
-            locked_sum += dec_weight
-        elif weight > 0.0:
-            active_unlocked.append((idx, dec_weight))
-
-    if not active_unlocked:
-        return []
-
-    target_sum: Decimal = max(Decimal(0), Decimal(1) - locked_sum)
-    rounded: dict[int, Decimal] = {
-        idx: val.quantize(quant, rounding=ROUND_HALF_UP)
-        for idx, val in active_unlocked
-    }
-
-    diff: Decimal = target_sum - sum(rounded.values(), Decimal(0))
-    if diff != Decimal(0):
-        ordered_indices: list[int] = [
-            idx
-            for idx, _ in sorted(
-                active_unlocked, key=lambda pair: pair[1], reverse=True
-            )
-        ]
-        if diff > Decimal(0):
-            rounded[ordered_indices[0]] += diff
-
-        else:
-            remaining: Decimal = -diff
-            for idx in ordered_indices:
-                if remaining <= Decimal(0):
-                    break
-
-                deduction: Decimal = min(rounded[idx], remaining)
-                rounded[idx] -= deduction
-                remaining -= deduction
-
-    return [(idx, float(val)) for idx, val in rounded.items()]
-
-
-# TODO: Consider moving to amaterasu.base (e.g., dcc.skin).
-def select_exceeding_max_influences(
-    nodes: list[str],
-    max_influences: int | None = 4,
-) -> list[str]:
-    """Selects deformable points whose non-zero influences exceed the limit.
-
-    Args:
-        nodes (list[str]): Selected transform, shape, or component names.
-        max_influences (int | None, optional): Maximum allowed non-zero
-            influences. When None, reads maxInfluences from each skinCluster.
-            Defaults to 4.
-
-    Returns:
-        list[str]: Selected component names exceeding the limit.
-    """
-    if max_influences is not None and max_influences < 1:
-        _logger.error("Max influences must be at least 1.")
-        return []
-
-    points_by_shape: dict[str, list[str]] = _collect_points_by_shape(nodes)
-    if not points_by_shape:
-        _logger.error("No deformable objects or components found.")
-        return []
-
-    exceeding: list[str] = []
-    for shape, points in points_by_shape.items():
-        skin_cluster: str = find_related_skin_cluster(shape)
-        if not skin_cluster:
-            _logger.warning("Could not find skinCluster: %s", shape)
-            continue
-
-        limit: int = (
-            max(1, int(cmds.getAttr(f"{skin_cluster}.mi")))
-            if max_influences is None
-            else max_influences
-        )
-        for point in points:
-            weights: list[float] = cmds.skinPercent(
-                skin_cluster, point, query=True, value=True
-            )  # type: ignore
-            active_count: int = sum(1 for weight in weights if weight > 0.0)
-            if active_count > limit:
-                exceeding.append(point)
-
-    if not exceeding:
-        cmds.select(clear=True)
-        _logger.info("No points exceed the max influence limit.")
-        return []
-
-    cmds.select(*exceeding, replace=True)
-    _logger.info(
-        "Selected %d point(s) exceeding the max influence limit.",
-        len(exceeding),
-    )
-    return exceeding
-
-
-# TODO: Consider moving to amaterasu.base (e.g., dcc.skin).
-def _clamp_weight_values(
-    weights: list[float],
-    locked_flags: list[bool],
-    max_influences: int,
-) -> tuple[list[tuple[int, float]], bool]:
-    """Clamps active weights to max_influences while preserving locked weights.
-
-    Drops the smallest unlocked influences exceeding the allowed count and
-    renormalizes the remaining unlocked influences within the unlocked budget.
-
-    Args:
-        weights (list[float]): Current influence weight values for a point.
-        locked_flags (list[bool]): Lock status corresponding to each influence.
-        max_influences (int): Maximum allowed non-zero influences.
-
-    Returns:
-        tuple[list[tuple[int, float]], bool]: A tuple containing:
-            - List of (influence_index, clamped_weight) updates, or empty if no
-              change is required.
-            - True if the point could not be clamped due to locked influences,
-              False otherwise.
-    """
-    active_locked: list[tuple[int, float]] = []
-    active_unlocked: list[tuple[int, float]] = []
-    for idx, (weight, is_locked) in enumerate(zip(weights, locked_flags)):
-        if weight <= 0.0:
-            continue
-
-        if is_locked:
-            active_locked.append((idx, weight))
-        else:
-            active_unlocked.append((idx, weight))
-
-    if len(active_locked) + len(active_unlocked) <= max_influences:
-        return [], False
-
-    allowed_unlocked: int = max_influences - len(active_locked)
-    if allowed_unlocked <= 0:
-        return [], True
-
-    sorted_unlocked: list[tuple[int, float]] = sorted(
-        active_unlocked, key=lambda pair: pair[1], reverse=True
-    )
-    kept_unlocked: list[tuple[int, float]] = sorted_unlocked[:allowed_unlocked]
-    dropped_unlocked: list[tuple[int, float]] = sorted_unlocked[
-        allowed_unlocked:
-    ]
-
-    locked_sum: float = sum(weight for _, weight in active_locked)
-    available: float = max(0.0, 1.0 - locked_sum)
-    kept_sum: float = sum(weight for _, weight in kept_unlocked)
-    if kept_sum <= 0.0:
-        return [], False
-
-    updates: list[tuple[int, float]] = []
-    distributed_sum: float = 0.0
-    for idx, weight in kept_unlocked[1:]:
-        scaled: float = available * (weight / kept_sum)
-        distributed_sum += scaled
-        updates.append((idx, scaled))
-
-    # Assign remainder to the strongest kept influence for exact normalization.
-    top_idx: int = kept_unlocked[0][0]
-    updates.insert(0, (top_idx, max(0.0, available - distributed_sum)))
-
-    for idx, _ in dropped_unlocked:
-        updates.append((idx, 0.0))
-
-    return updates, False
-
-
-# TODO: Consider moving to amaterasu.base (e.g., dcc.skin).
-def limit_max_influences(
-    nodes: list[str],
-    max_influences: int | None = 4,
-) -> bool:
-    """Clamps skin weights to a maximum number of non-zero influences.
-
-    Supports both full object selections and component selections. Preserves
-    locked influences and renormalizes only the remaining unlocked influences
-    without leaking weights to unrelated influences.
-
-    Args:
-        nodes (list[str]): Selected transform, shape, or component names.
-        max_influences (int | None, optional): Maximum allowed non-zero
-            influences. When None, reads maxInfluences from each skinCluster.
-            Defaults to 4.
-
-    Returns:
-        bool: True if at least one skinCluster was processed, False otherwise.
-    """
-    if max_influences is not None and max_influences < 1:
-        _logger.error("Max influences must be at least 1.")
-        return False
-
-    points_by_shape: dict[str, list[str]] = _collect_points_by_shape(nodes)
-    if not points_by_shape:
-        _logger.error("No deformable objects or components found.")
-        return False
-
-    processed: bool = False
-    for shape, points in points_by_shape.items():
-        skin_cluster: str = find_related_skin_cluster(shape)
-        if not skin_cluster:
-            _logger.warning("Could not find skinCluster: %s", shape)
-            continue
-
-        influences: list[str] = (
-            cmds.skinCluster(skin_cluster, query=True, influence=True) or []  # type: ignore
-        )
-        if not influences:
-            continue
-
-        limit: int = (
-            max(1, int(cmds.getAttr(f"{skin_cluster}.mi")))
-            if max_influences is None
-            else max_influences
-        )
-        locked_flags: list[bool] = [
-            bool(
-                cmds.objExists(f"{infl}.lockInfluenceWeights")
-                and cmds.getAttr(f"{infl}.lockInfluenceWeights")
-            )
-            for infl in influences
-        ]
-
-        orig_nw: int = cmds.getAttr(f"{skin_cluster}.nw")
-        orig_envelope: float = cmds.getAttr(f"{skin_cluster}.envelope")
-        cmds.setAttr(f"{skin_cluster}.nw", 0)
-        cmds.setAttr(f"{skin_cluster}.envelope", 0)
-
-        clamped_count: int = 0
-        locked_skipped: int = 0
-        try:
-            for point in points:
-                weights: list[float] = cmds.skinPercent(
-                    skin_cluster, point, query=True, value=True
-                )  # type: ignore
-
-                updates: list[tuple[int, float]]
-                skipped_by_lock: bool
-                updates, skipped_by_lock = _clamp_weight_values(
-                    weights, locked_flags, limit
-                )
-                if skipped_by_lock:
-                    locked_skipped += 1
-                    continue
-
-                if not updates:
-                    continue
-
-                transform_values: list[tuple[str, float]] = [
-                    (influences[idx], value) for idx, value in updates
-                ]
-                cmds.skinPercent(
-                    skin_cluster,
-                    point,
-                    normalize=False,
-                    relative=False,
-                    transformValue=transform_values,
-                )
-                clamped_count += 1
-
-        finally:
-            cmds.setAttr(f"{skin_cluster}.envelope", orig_envelope)
-            cmds.setAttr(f"{skin_cluster}.nw", orig_nw)
-
-        if locked_skipped:
-            _logger.warning(
-                "Skipped %d point(s) due to locked influences: %s",
-                locked_skipped,
-                shape,
-            )
-
-        processed = True
-        _logger.info(
-            "Clamped %d point(s) to max %d influence(s): %s",
-            clamped_count,
-            limit,
-            shape,
-        )
-
-    return processed
-
-
-# TODO: Consider moving to amaterasu.base (e.g., dcc.skin).
-def _resolve_influence_pairs(
-    sources: list[str],
-    destinations: list[str],
-) -> list[tuple[str, str]]:
-    """Resolves and validates source-to-destination influence pairs.
-
-    Supports one-to-one, many-to-one (merge), and equal-length paired
-    replacement mappings.
-
-    Args:
-        sources (list[str]): Source influence node names.
-        destinations (list[str]): Destination influence node names.
-
-    Returns:
-        list[tuple[str, str]]: Deduplicated list of (source_long, dst_long)
-            influence pairs, or an empty list if validation fails.
-    """
-    if not sources or not destinations:
-        _logger.error("Both source and destination influences are required.")
-        return []
-
-    if len(destinations) != 1 and len(sources) != len(destinations):
-        _logger.error(
-            "Source and destination counts must match, "
-            "or specify a single destination."
-        )
-        return []
-
-    resolved_sources: list[str] = []
-    for node in sources:
-        matches: list[str] = (
-            cmds.ls(node, long=True) or [] if "." not in node else []
-        )
-        if len(matches) != 1:
-            _logger.error("Source influence is missing or not unique: %s", node)
-            return []
-        resolved_sources.append(matches[0])
-
-    resolved_destinations: list[str] = []
-    for node in destinations:
-        matches = cmds.ls(node, long=True) or [] if "." not in node else []
-        if len(matches) != 1:
-            _logger.error(
-                "Destination influence is missing or not unique: %s", node
-            )
-            return []
-        resolved_destinations.append(matches[0])
-
-    raw_pairs: list[tuple[str, str]] = (
-        [(src, resolved_destinations[0]) for src in resolved_sources]
-        if len(resolved_destinations) == 1
-        else list(zip(resolved_sources, resolved_destinations))
-    )
-
-    seen_sources: dict[str, str] = {}
-    pairs: list[tuple[str, str]] = []
-    for src, dst in raw_pairs:
-        if src == dst:
-            continue
-
-        if src in seen_sources:
-            if seen_sources[src] != dst:
-                _logger.error(
-                    "Duplicate source influence mapped to multiple targets: %s",
-                    src,
-                )
-                return []
-            continue
-
-        seen_sources[src] = dst
-        pairs.append((src, dst))
-
-    if not pairs:
-        _logger.warning("No valid influence pairs to replace.")
-        return []
-
-    return pairs
-
-
-# TODO: Consider moving to amaterasu.base (e.g., dcc.skin).
-def replace_influences(
-    nodes: list[str],
-    sources: list[str],
-    destinations: list[str],
-) -> bool:
-    """Replaces or merges skin weights from source to destination influences.
-
-    Supports full object and component selections. Automatically adds missing
-    destination influences to affected skinClusters, temporarily unlocks
-    involved influences during transfer, and leaves source influences at zero
-    weight without removing them.
-
-    Args:
-        nodes (list[str]): Selected transform, shape, or component names.
-        sources (list[str]): Source influence node names.
-        destinations (list[str]): Destination influence node names.
-
-    Returns:
-        bool: True if at least one point was updated, False otherwise.
-    """
-    pairs: list[tuple[str, str]] = _resolve_influence_pairs(
-        sources, destinations
-    )
-    if not pairs:
-        return False
-
-    points_by_shape: dict[str, list[str]] = _collect_points_by_shape(nodes)
-    if not points_by_shape:
-        _logger.error("No deformable objects or components found.")
-        return False
-
-    processed: bool = False
-    added_any_influence: bool = False
-
-    for shape, points in points_by_shape.items():
-        skin_cluster: str = find_related_skin_cluster(shape)
-        if not skin_cluster:
-            _logger.warning("Could not find skinCluster: %s", shape)
-            continue
-
-        old_influences: list[str] = (
-            cmds.skinCluster(skin_cluster, query=True, influence=True) or []  # type: ignore
-        )
-        if not old_influences:
-            continue
-
-        old_longs: list[str] = cmds.ls(*old_influences, long=True)
-        old_long_to_idx: dict[str, int] = {
-            long_name: idx for idx, long_name in enumerate(old_longs)
-        }
-        shape_pairs: list[tuple[str, str]] = [
-            (src, dst) for src, dst in pairs if src in old_long_to_idx
-        ]
-        if not shape_pairs:
-            continue
-
-        point_weights: list[list[float]] = [
-            cmds.skinPercent(skin_cluster, point, query=True, value=True)  # type: ignore
-            for point in points
-        ]
-        active_pairs: list[tuple[str, str]] = [
-            (src, dst)
-            for src, dst in shape_pairs
-            if any(
-                weights[old_long_to_idx[src]] > 0.0 for weights in point_weights
-            )
-        ]
-        if not active_pairs:
-            continue
-
-        missing_dsts: list[str] = list(
-            dict.fromkeys(
-                dst for _, dst in active_pairs if dst not in old_long_to_idx
-            )
-        )
-        if missing_dsts:
-            cmds.skinCluster(
-                skin_cluster,
-                edit=True,
-                dropoffRate=4.0,
-                useGeometry=True,
-                polySmoothness=0,
-                nurbsSamples=10,
-                lockWeights=False,
-                weight=0.0,
-                addInfluence=missing_dsts,
-            )
-            added_any_influence = True
-
-        current_influences: list[str] = (
-            cmds.skinCluster(skin_cluster, query=True, influence=True) or []  # type: ignore
-        )
-        current_longs: list[str] = cmds.ls(*current_influences, long=True)
-        long_to_infl: dict[str, str] = dict(
-            zip(current_longs, current_influences)
-        )
-
-        involved_longs: list[str] = list(
-            dict.fromkeys(
-                [src for src, _ in active_pairs]
-                + [dst for _, dst in active_pairs]
-            )
-        )
-        locked_attrs: list[str] = []
-        for infl_long in involved_longs:
-            lock_attr: str = f"{infl_long}.lockInfluenceWeights"
-            if cmds.objExists(lock_attr) and cmds.getAttr(lock_attr):
-                locked_attrs.append(lock_attr)
-                cmds.setAttr(lock_attr, False)
-
-        orig_nw: int = cmds.getAttr(f"{skin_cluster}.nw")
-        orig_envelope: float = cmds.getAttr(f"{skin_cluster}.envelope")
-        cmds.setAttr(f"{skin_cluster}.nw", 0)
-        cmds.setAttr(f"{skin_cluster}.envelope", 0)
-
-        replaced_count: int = 0
-        try:
-            for point, weights in zip(points, point_weights):
-                removed_sources: set[str] = set()
-                added: dict[str, float] = {}
-                for src_long, dst_long in active_pairs:
-                    src_weight: float = weights[old_long_to_idx[src_long]]
-                    if src_weight <= 0.0:
-                        continue
-
-                    removed_sources.add(src_long)
-                    added[dst_long] = added.get(dst_long, 0.0) + src_weight
-
-                if not removed_sources:
-                    continue
-
-                touched: list[str] = list(
-                    dict.fromkeys([*removed_sources, *added.keys()])
-                )
-                transform_values: list[tuple[str, float]] = []
-                for infl_long in touched:
-                    base: float = (
-                        0.0
-                        if infl_long in removed_sources
-                        else (
-                            weights[old_long_to_idx[infl_long]]
-                            if infl_long in old_long_to_idx
-                            else 0.0
-                        )
-                    )
-                    transform_values.append(
-                        (
-                            long_to_infl[infl_long],
-                            base + added.get(infl_long, 0.0),
-                        )
-                    )
-
-                cmds.skinPercent(
-                    skin_cluster,
-                    point,
-                    normalize=False,
-                    relative=False,
-                    transformValue=transform_values,
-                )
-                replaced_count += 1
-
-        finally:
-            for lock_attr in locked_attrs:
-                cmds.setAttr(lock_attr, True)
-
-            cmds.setAttr(f"{skin_cluster}.envelope", orig_envelope)
-            cmds.setAttr(f"{skin_cluster}.nw", orig_nw)
-
-        if replaced_count:
-            processed = True
-            _logger.info(
-                "Replaced influences on %d point(s): %s",
-                replaced_count,
-                shape,
-            )
-
-    if added_any_influence:
-        refresh_paint_skin_weights_ui()
-
-    return processed
-
-
-# TODO: Consider moving to amaterasu.base (e.g., dcc.skin).
-def _compute_soft_selection_weight_updates(
-    weights: list[float],
-    locked_flags: list[bool],
-    target_idx: int,
-    soft_weight: float,
-    strength: float,
-    mode: int,
-) -> tuple[list[tuple[int, float]], bool]:
-    """Computes weight updates for a single point from soft selection.
-
-    Preserves other locked influences and rescales only active unlocked
-    influences so unrelated zero-weight influences never receive leaked weight.
-
-    Args:
-        weights (list[float]): Current influence weight values for the point.
-        locked_flags (list[bool]): Lock status corresponding to each influence.
-        target_idx (int): Index of the target influence receiving weights.
-        soft_weight (float): Soft selection falloff value (0.0 to 1.0).
-        strength (float): Weight multiplier value (0.0 to 1.0).
-        mode (int): Assignment mode (0: Replace, 1: Add).
-
-    Returns:
-        tuple[list[tuple[int, float]], bool]: A tuple containing:
-            - List of (influence_index, new_weight) updates, or empty if no
-              change is required.
-            - True if the point was skipped because remaining weight could not
-              be redistributed without leaking, False otherwise.
-    """
-    if soft_weight <= 0.0:
-        return [], False
-
-    delta: float = soft_weight * strength
-    if mode == 1 and delta <= 0.0:
-        return [], False
-
-    other_locked_sum: float = 0.0
-    other_unlocked: list[tuple[int, float]] = []
-    for idx, (val, is_locked) in enumerate(zip(weights, locked_flags)):
-        if idx == target_idx or val <= 0.0:
-            continue
-
-        if is_locked:
-            other_locked_sum += val
-        else:
-            other_unlocked.append((idx, val))
-
-    available: float = max(0.0, 1.0 - other_locked_sum)
-    current_target: float = weights[target_idx]
-    desired: float = (
-        min(available, current_target + delta)
-        if mode == 1
-        else min(available, delta)
-    )
-    if abs(desired - current_target) <= 1e-7:
-        return [], False
-
-    remaining: float = max(0.0, available - desired)
-    other_unlocked_sum: float = sum(val for _, val in other_unlocked)
-
-    if remaining > 1e-6 and other_unlocked_sum <= 0.0:
-        return [], True
-
-    updates: list[tuple[int, float]] = [(target_idx, desired)]
-    if other_unlocked:
-        if remaining <= 0.0:
-            for idx, _ in other_unlocked:
-                updates.append((idx, 0.0))
-        else:
-            ordered_others: list[tuple[int, float]] = sorted(
-                other_unlocked, key=lambda pair: pair[1], reverse=True
-            )
-            distributed: float = 0.0
-            for idx, val in ordered_others[1:]:
-                scaled: float = remaining * (val / other_unlocked_sum)
-                distributed += scaled
-                updates.append((idx, scaled))
-
-            top_idx: int = ordered_others[0][0]
-            updates.append((top_idx, max(0.0, remaining - distributed)))
-
-    return updates, False
-
-
-# TODO: Consider moving to amaterasu.base (e.g., dcc.skin).
-def assign_soft_selection_weights(
-    influence: str,
-    mode: int = 0,
-    weight: float = 1.0,
-) -> bool:
-    """Assigns skin weights to a target influence using soft selection falloff.
-
-    Automatically adds the target influence to affected skinClusters if
-    missing, preserves other locked influences without leaking to unrelated
-    influences, and temporarily unlocks the target influence if locked.
-
-    Args:
-        influence (str): The target influence node name.
-        mode (int, optional): Assignment mode (0: Replace, 1: Add).
-            Defaults to 0.
-        weight (float, optional): Weight multiplier applied to soft selection
-            falloff values (0.0 to 1.0). Defaults to 1.0.
-
-    Returns:
-        bool: True if at least one point was updated, False otherwise.
-    """
-    matches: list[str] = (
-        cmds.ls(influence, long=True) or [] if "." not in influence else []
-    )
-    if len(matches) != 1:
-        _logger.error(
-            "Target influence is missing or not unique: %s", influence
-        )
-        return False
-
-    target_long: str = matches[0]
-    weights_by_shape: dict[str, dict[str, float]] = (
-        dcc.selection.get_soft_selection_weights()
-    )
-    if not weights_by_shape:
-        _logger.error("Select deformable components with soft selection.")
-        return False
-
-    processed: bool = False
-    added_any_influence: bool = False
-
-    for shape, point_weights in weights_by_shape.items():
-        skin_cluster: str = find_related_skin_cluster(shape)
-        if not skin_cluster:
-            _logger.warning("Could not find skinCluster: %s", shape)
-            continue
-
-        influences: list[str] = (
-            cmds.skinCluster(skin_cluster, query=True, influence=True) or []  # type: ignore
-        )
-        infl_longs: list[str] = (
-            cmds.ls(*influences, long=True) if influences else []
-        )
-        if target_long not in infl_longs:
-            cmds.skinCluster(
-                skin_cluster,
-                edit=True,
-                dropoffRate=4.0,
-                useGeometry=True,
-                polySmoothness=0,
-                nurbsSamples=10,
-                lockWeights=False,
-                weight=0.0,
-                addInfluence=[target_long],
-            )
-            added_any_influence = True
-            influences = (
-                cmds.skinCluster(skin_cluster, query=True, influence=True) or []  # type: ignore
-            )
-            infl_longs = cmds.ls(*influences, long=True)
-
-        if target_long not in infl_longs:
-            continue
-
-        target_idx: int = infl_longs.index(target_long)
-        locked_flags: list[bool] = [
-            bool(
-                cmds.objExists(f"{infl}.lockInfluenceWeights")
-                and cmds.getAttr(f"{infl}.lockInfluenceWeights")
-            )
-            for infl in influences
-        ]
-
-        target_lock_attr: str = f"{target_long}.lockInfluenceWeights"
-        relock_target: bool = False
-        if cmds.objExists(target_lock_attr) and cmds.getAttr(target_lock_attr):
-            cmds.setAttr(target_lock_attr, False)
-            relock_target = True
-
-        orig_nw: int = cmds.getAttr(f"{skin_cluster}.nw")
-        orig_envelope: float = cmds.getAttr(f"{skin_cluster}.envelope")
-        cmds.setAttr(f"{skin_cluster}.nw", 0)
-        cmds.setAttr(f"{skin_cluster}.envelope", 0)
-
-        updated_count: int = 0
-        skipped_count: int = 0
-        try:
-            for point, soft_w in point_weights.items():
-                current_weights: list[float] = cmds.skinPercent(
-                    skin_cluster, point, query=True, value=True
-                )  # type: ignore
-                updates: list[tuple[int, float]]
-                skipped: bool
-                updates, skipped = _compute_soft_selection_weight_updates(
-                    current_weights,
-                    locked_flags,
-                    target_idx,
-                    soft_w,
-                    weight,
-                    mode,
-                )
-                if skipped:
-                    skipped_count += 1
-                    continue
-
-                if not updates:
-                    continue
-
-                transform_values: list[tuple[str, float]] = [
-                    (influences[idx], val) for idx, val in updates
-                ]
-                cmds.skinPercent(
-                    skin_cluster,
-                    point,
-                    normalize=False,
-                    relative=False,
-                    transformValue=transform_values,
-                )
-                updated_count += 1
-
-        finally:
-            if relock_target:
-                cmds.setAttr(target_lock_attr, True)
-
-            cmds.setAttr(f"{skin_cluster}.envelope", orig_envelope)
-            cmds.setAttr(f"{skin_cluster}.nw", orig_nw)
-
-        if skipped_count:
-            _logger.warning(
-                "Skipped %d point(s) with no unlocked fallback influence: %s",
-                skipped_count,
-                shape,
-            )
-
-        if updated_count:
-            processed = True
-            _logger.info(
-                "Assigned soft selection weights to %d point(s): %s -> %s",
-                updated_count,
-                influence,
-                shape,
-            )
-
-    if added_any_influence:
-        refresh_paint_skin_weights_ui()
-
-    return processed
+        result.log(_logger)
+        dcc.refresh_paint_skin_weights_ui()
 
 
 def _sanitize_filename(node: str) -> str:
@@ -2896,722 +1544,6 @@ def import_export_dir() -> str:
     """
     project_dir: str = dcc.project.get_workspace()
     return os.path.abspath(os.path.join(project_dir, "data"))
-
-
-def _split_transfer_destinations(
-    dsts: list[str],
-) -> tuple[list[str], dict[str, list[str]]]:
-    """Splits destination entries into full transforms and per-shape points.
-
-    Args:
-        dsts (list[str]): Destination transform, shape, or component names
-            (compressed ranges such as ``mesh.vtx[0:10]`` are supported).
-
-    Returns:
-        tuple[list[str], dict[str, list[str]]]: A tuple of:
-            - Deduplicated list of full-object transform paths.
-            - Mapping of full shape paths to flattened component lists.
-    """
-    full_objects: list[str] = []
-    component_items: list[str] = []
-
-    for item in dsts:
-        expanded: list[str] = cmds.ls(item, flatten=True)
-        if not expanded:
-            _logger.warning("Destination not found: %s", item)
-            continue
-
-        for entry in expanded:
-            if "." in entry:
-                component_items.append(entry)
-            else:
-                full_objects.append(entry)
-
-    unique_objects: list[str] = list(dict.fromkeys(full_objects))
-    points_by_shape: dict[str, list[str]] = (
-        _collect_points_by_shape(component_items) if component_items else {}
-    )
-    return unique_objects, points_by_shape
-
-
-def _extract_vertex_indices(points: list[str]) -> set[int]:
-    """Extracts integer vertex indices from poly vertex component names.
-
-    Args:
-        points (list[str]): Flattened component names.
-
-    Returns:
-        set[int]: Set of vertex indices.
-    """
-    indices: set[int] = set()
-    for point in points:
-        if ".vtx[" not in point:
-            continue
-
-        idx: int = dcc.mesh.get_index(point)
-        if idx >= 0:
-            indices.add(idx)
-
-    return indices
-
-
-def select_masked_transfer_vertices(
-    srcs: list[str],
-    dsts: list[str],
-    threshold: float,
-) -> list[str]:
-    """Selects destination vertices that fall within the proximity threshold.
-
-    Supports both full object and component destinations. When components are
-    specified, restricts matches to vertices within those components.
-
-    Args:
-        srcs (list[str]): Source transform node names.
-        dsts (list[str]): Destination transform or component names.
-        threshold (float): Maximum world-space distance to include a vertex.
-
-    Returns:
-        list[str]: Selected destination vertex component names.
-    """
-    full_objects, points_by_shape = _split_transfer_destinations(dsts)
-    if not full_objects and not points_by_shape:
-        _logger.error("No valid destination objects or components found.")
-        return []
-
-    valid_srcs: list[str] = []
-    for src in srcs:
-        src_shapes: list[str] = (
-            cmds.listRelatives(src, shapes=True, noIntermediate=True, path=True)
-            or []
-        )
-        if src_shapes and cmds.nodeType(src_shapes[0]) == "mesh":
-            valid_srcs.append(src)
-
-    matched_vertices: list[str] = []
-    for dst in full_objects:
-        dst_shapes: list[str] = (
-            cmds.listRelatives(dst, shapes=True, noIntermediate=True, path=True)
-            or []
-        )
-        if not dst_shapes or cmds.nodeType(dst_shapes[0]) != "mesh":
-            _logger.warning("Destination has no mesh shape: %s", dst)
-            continue
-
-        for src in valid_srcs:
-            matched_vertices.extend(
-                dcc.mesh.closest_vertex_ids(src, dst, threshold)
-            )
-
-    for shape, points in points_by_shape.items():
-        if cmds.nodeType(shape) != "mesh":
-            _logger.warning("Proximity transfer requires a mesh: %s", shape)
-            continue
-
-        parents: list[str] = (
-            cmds.listRelatives(shape, parent=True, fullPath=True) or []
-        )
-        if not parents:
-            continue
-
-        allowed_indices: set[int] = _extract_vertex_indices(points)
-        if not allowed_indices:
-            continue
-
-        for src in valid_srcs:
-            for vtx in dcc.mesh.closest_vertex_ids(src, parents[0], threshold):
-                if dcc.mesh.get_index(vtx) in allowed_indices:
-                    matched_vertices.append(vtx)
-
-    unique_vertices: list[str] = list(dict.fromkeys(matched_vertices))
-    if not unique_vertices:
-        cmds.select(clear=True)
-        _logger.info("No vertices within threshold.")
-        return []
-
-    cmds.select(*unique_vertices, replace=True)
-    _logger.info("Selected %d target vertex(es).", len(unique_vertices))
-    return unique_vertices
-
-
-def transfer_skin_weight(src: str, dsts: list[str]) -> bool:
-    """Transfers skin weights from a source object to destinations.
-
-    Supports both full transform objects and component selections (vertices,
-    edges, faces, CVs, lattice points). Automatically binds unbound targets.
-
-    Args:
-        src (str): The source skinned transform node name.
-        dsts (list[str]): Destination transform or component names.
-
-    Returns:
-        bool: True if the transfer succeeded, False otherwise.
-    """
-    shapes: list[str] = (
-        cmds.listRelatives(src, shapes=True, noIntermediate=True, path=True)
-        or []
-    )
-    if not shapes:
-        _logger.error("Source object has no shape node: %s", src)
-        return False
-
-    src_skin_cluster: str = find_related_skin_cluster(shapes[0])
-    if not src_skin_cluster:
-        _logger.error("Source object has no skinCluster: %s", src)
-        return False
-
-    full_objects, points_by_shape = _split_transfer_destinations(dsts)
-    if not full_objects and not points_by_shape:
-        _logger.error("No valid destination objects or components found.")
-        return False
-
-    original_selection: list[str] = cmds.ls(selection=True)
-    processed: bool = False
-
-    try:
-        for dst in full_objects:
-            dst_skin_cluster: str = _ensure_destination_skin_cluster(
-                src_skin_cluster, dst
-            )
-            if not dst_skin_cluster:
-                continue
-
-            cmds.copySkinWeights(
-                sourceSkin=src_skin_cluster,
-                destinationSkin=dst_skin_cluster,
-                surfaceAssociation="closestPoint",
-                influenceAssociation=["name", "closestJoint", "oneToOne"],
-                normalize=True,
-                noMirror=True,
-            )
-            processed = True
-            _logger.info("Transferred skin weights: %s -> %s", src, dst)
-
-        for shape, points in points_by_shape.items():
-            parents: list[str] = (
-                cmds.listRelatives(shape, parent=True, fullPath=True) or []
-            )
-            if not parents:
-                continue
-
-            dst_skin_cluster = _ensure_destination_skin_cluster(
-                src_skin_cluster, parents[0]
-            )
-            if not dst_skin_cluster:
-                continue
-
-            cmds.select(src, *points, replace=True)
-            cmds.copySkinWeights(
-                surfaceAssociation="closestPoint",
-                influenceAssociation=["name", "closestJoint", "oneToOne"],
-                normalize=True,
-                noMirror=True,
-            )
-            processed = True
-            _logger.info(
-                "Transferred component skin weights: %s -> %s (%d point(s))",
-                src,
-                shape,
-                len(points),
-            )
-
-    finally:
-        if original_selection:
-            cmds.select(*original_selection, replace=True)
-        else:
-            cmds.select(clear=True)
-
-    return processed
-
-
-def masked_transfer_skin_weight(
-    srcs: list[str],
-    dsts: list[str],
-    threshold: float,
-) -> bool:
-    """Transfers skin weights only to vertices within a proximity threshold.
-
-    Supports both full object and component destinations. Uses component
-    selection without sourceSkin/destinationSkin flags so Maya restricts
-    copySkinWeights strictly to the masked destination vertices.
-
-    Args:
-        srcs (list[str]): Source skinned transform node names.
-        dsts (list[str]): Destination transform or component names.
-        threshold (float): Maximum distance from a source surface to include
-            a destination vertex.
-
-    Returns:
-        bool: True if at least one transfer occurred, False otherwise.
-    """
-    full_objects, points_by_shape = _split_transfer_destinations(dsts)
-    if not full_objects and not points_by_shape:
-        _logger.error("No valid destination objects or components found.")
-        return False
-
-    original_selection: list[str] = cmds.ls(selection=True)
-    processed: bool = False
-
-    targets: list[tuple[str, set[int] | None]] = []
-    for dst in full_objects:
-        dst_shapes: list[str] = (
-            cmds.listRelatives(dst, shapes=True, noIntermediate=True, path=True)
-            or []
-        )
-        if not dst_shapes or cmds.nodeType(dst_shapes[0]) != "mesh":
-            _logger.warning("Destination has no mesh shape: %s", dst)
-            continue
-        targets.append((dst, None))
-
-    for shape, points in points_by_shape.items():
-        if cmds.nodeType(shape) != "mesh":
-            _logger.warning("Proximity transfer requires a mesh: %s", shape)
-            continue
-
-        parents: list[str] = (
-            cmds.listRelatives(shape, parent=True, fullPath=True) or []
-        )
-        if not parents:
-            continue
-
-        point_indices: set[int] = _extract_vertex_indices(points)
-        if point_indices:
-            targets.append((parents[0], point_indices))
-
-    if not targets:
-        return False
-
-    try:
-        cmds.select(clear=True)
-        for src in srcs:
-            src_shapes: list[str] = (
-                cmds.listRelatives(
-                    src, shapes=True, noIntermediate=True, path=True
-                )
-                or []
-            )
-            if not src_shapes or cmds.nodeType(src_shapes[0]) != "mesh":
-                continue
-
-            src_skin_cluster: str = find_related_skin_cluster(src_shapes[0])
-            if not src_skin_cluster:
-                _logger.warning("Source object has no skinCluster: %s", src)
-                continue
-
-            for dst_node, allowed_indices in targets:
-                masked_vertices: list[str] = dcc.mesh.closest_vertex_ids(
-                    src, dst_node, threshold
-                )
-                if allowed_indices is not None:
-                    masked_vertices = [
-                        vtx
-                        for vtx in masked_vertices
-                        if dcc.mesh.get_index(vtx) in allowed_indices
-                    ]
-
-                if not masked_vertices:
-                    _logger.info(
-                        "No vertices within threshold: %s -> %s", src, dst_node
-                    )
-                    continue
-
-                dst_skin_cluster: str = _ensure_destination_skin_cluster(
-                    src_skin_cluster, dst_node
-                )
-                if not dst_skin_cluster:
-                    continue
-
-                cmds.select(src, *masked_vertices, replace=True)
-                cmds.copySkinWeights(
-                    surfaceAssociation="closestPoint",
-                    influenceAssociation=["name", "closestJoint", "oneToOne"],
-                    normalize=True,
-                    noMirror=True,
-                )
-                processed = True
-                _logger.info(
-                    "Masked transfer skin weights: %s -> %s", src, dst_node
-                )
-
-    finally:
-        if original_selection:
-            cmds.select(*original_selection, replace=True)
-        else:
-            cmds.select(clear=True)
-
-    return processed
-
-
-def mirror_skin_weight(
-    src: str,
-    dst: str,
-    across: int,
-    direction: bool,
-) -> bool:
-    """Mirrors skin weights from a source object to a destination object.
-
-    Automatically binds the destination object using the source skinCluster
-    settings if it is not yet bound.
-
-    Args:
-        src (str): The source skinned transform node name.
-        dst (str): The destination transform node name.
-        across (int): The mirror plane index (0: XY, 1: YZ, 2: XZ).
-        direction (bool): True to mirror from positive to negative, False for
-            negative to positive.
-
-    Returns:
-        bool: True if mirroring succeeded, False otherwise.
-    """
-    original_selection: list[str] = cmds.ls(selection=True)
-
-    src_shapes: list[str] = (
-        cmds.listRelatives(src, shapes=True, noIntermediate=True, path=True)
-        or []
-    )
-    if not src_shapes:
-        return False
-
-    src_skin_cluster: str = find_related_skin_cluster(src_shapes[0])
-    if not src_skin_cluster:
-        _logger.error("Source object has no skinCluster: %s", src)
-        return False
-
-    dst_shapes: list[str] = (
-        cmds.listRelatives(dst, shapes=True, noIntermediate=True, path=True)
-        or []
-    )
-    if not dst_shapes:
-        return False
-
-    dst_skin_cluster: str = find_related_skin_cluster(dst_shapes[0])
-    if not dst_skin_cluster:
-        dst_skin_cluster = _ensure_destination_skin_cluster(
-            src_skin_cluster, dst
-        )
-        if not dst_skin_cluster:
-            return False
-
-    cmds.copySkinWeights(
-        sourceSkin=src_skin_cluster,
-        destinationSkin=dst_skin_cluster,
-        mirrorMode=MIRROR_MODES[across],
-        mirrorInverse=(not direction),
-        surfaceAssociation="closestPoint",
-        influenceAssociation=["label", "closestJoint", "oneToOne"],
-        normalize=True,
-        noMirror=False,
-    )
-
-    _logger.info("Mirrored skin weights: %s -> %s", src, dst)
-
-    if original_selection:
-        cmds.select(*original_selection, replace=True)
-
-    return True
-
-
-def mirror_component_skin_weights(
-    components: list[str],
-    across: int,
-    direction: bool,
-    src: str | None = None,
-) -> bool:
-    """Mirrors skin weights on the specified deformable components.
-
-    Supports vertex, edge, face, CV, and lattice point selections. When a
-    source transform is provided, mirrors weights from the source object onto
-    the selected components and automatically binds unbound destinations.
-
-    Args:
-        components (list[str]): Selected component names to mirror.
-        across (int): The mirror plane index (0: XY, 1: YZ, 2: XZ).
-        direction (bool): True to mirror from positive to negative, False for
-            negative to positive.
-        src (str | None, optional): Optional source transform node name for
-            cross-mesh component mirroring. Defaults to None.
-
-    Returns:
-        bool: True if at least one shape was processed, False otherwise.
-    """
-    points_by_shape: dict[str, list[str]] = _collect_points_by_shape(components)
-    if not points_by_shape:
-        _logger.error("No deformable components found to mirror.")
-        return False
-
-    src_shape: str = ""
-    src_skin_cluster: str = ""
-    if src:
-        src_shapes: list[str] = (
-            cmds.listRelatives(
-                src, shapes=True, noIntermediate=True, fullPath=True
-            )
-            or []
-        )
-        if not src_shapes:
-            _logger.error("Source object has no shape node: %s", src)
-            return False
-
-        src_shape = src_shapes[0]
-        src_skin_cluster = find_related_skin_cluster(src_shape)
-        if not src_skin_cluster:
-            _logger.error("Source object has no skinCluster: %s", src)
-            return False
-
-    original_selection: list[str] = cmds.ls(selection=True)
-    processed: bool = False
-
-    try:
-        for shape, points in points_by_shape.items():
-            dst_skin_cluster: str = find_related_skin_cluster(shape)
-            if not dst_skin_cluster:
-                if not src_skin_cluster:
-                    _logger.warning("Could not find skinCluster: %s", shape)
-                    continue
-
-                parents: list[str] = (
-                    cmds.listRelatives(shape, parent=True, fullPath=True) or []
-                )
-                if not parents:
-                    continue
-
-                dst_skin_cluster = _ensure_destination_skin_cluster(
-                    src_skin_cluster, parents[0]
-                )
-                if not dst_skin_cluster:
-                    continue
-
-            if src and shape != src_shape:
-                cmds.select(src, *points, replace=True)
-            else:
-                cmds.select(*points, replace=True)
-
-            cmds.copySkinWeights(
-                mirrorMode=MIRROR_MODES[across],
-                mirrorInverse=(not direction),
-                surfaceAssociation="closestPoint",
-                influenceAssociation=["label", "closestJoint", "oneToOne"],
-                normalize=True,
-                noMirror=False,
-            )
-            processed = True
-            _logger.info(
-                "Mirrored component skin weights: %s > %s", src or shape, shape
-            )
-
-    finally:
-        if original_selection:
-            cmds.select(*original_selection, replace=True)
-
-        else:
-            cmds.select(clear=True)
-
-    return processed
-
-
-def remove_unused_influences(nodes: list[str]) -> None:
-    """Removes unused influences from the skinClusters of the specified nodes.
-
-    Args:
-        nodes (list[str]): Transform node names to clean up.
-    """
-    removed: bool = False
-    for node in nodes:
-        skin_cluster: str = find_related_skin_cluster(node)
-        if not skin_cluster:
-            continue
-
-        unused: list[str] = unused_influences(skin_cluster)
-        if not unused:
-            continue
-
-        removed = True
-        cmds.skinCluster(skin_cluster, edit=True, removeInfluence=unused)
-        _logger.info("Removed unused influences: %s (%s)", skin_cluster, node)
-
-    if removed:
-        cmds.flushUndo()
-
-
-def import_skin_weights(node: str, filename: str) -> bool:
-    """Imports skin weight data from a JSON file onto the specified node.
-
-    Args:
-        node (str): The destination transform node name.
-        filename (str): The path to the skin weight data (.swd) file.
-
-    Returns:
-        bool: True if the import succeeded, False otherwise.
-    """
-    try:
-        with open(filename, "r", encoding="utf-8") as file_obj:
-            data: dict[str, Any] = json.load(file_obj)
-
-    except (OSError, json.JSONDecodeError):
-        _logger.error("Failed to read file: %s", filename)
-        return False
-
-    skin_cluster_data: dict[str, Any] = data["skinCluster"]
-    joints: list[str] = data["joints"]
-    weight_data: list[list[float]] = data["weight"]
-
-    shapes: list[str] = (
-        cmds.listRelatives(node, shapes=True, noIntermediate=True, path=True)
-        or []
-    )
-    if not shapes:
-        _logger.error("Failed to find shape node: %s", node)
-        return False
-
-    points: list[str] = _get_deformable_points(shapes[0])
-    if not points:
-        _logger.error("Unsupported object type: %s", node)
-        return False
-
-    if len(points) != len(weight_data):
-        _logger.error(
-            "Point count mismatch for %s (expected %d, got %d).",
-            node,
-            len(weight_data),
-            len(points),
-        )
-        return False
-
-    for joint in joints:
-        if not cmds.objExists(joint):
-            _logger.error("Joint does not exist: %s", joint)
-            return False
-
-    skin_cluster: str = find_related_skin_cluster(shapes[0])
-    if not skin_cluster:
-        temp: list[str] = cmds.skinCluster(
-            node,  # type: ignore
-            joints,  # type: ignore
-            obeyMaxInfluences=skin_cluster_data["maintainMaxInfluences"],
-            maximumInfluences=skin_cluster_data["maxInfluences"],
-            dropoffRate=skin_cluster_data["dropoffRate"],
-            skinMethod=skin_cluster_data["skinningMethod"],
-            normalizeWeights=skin_cluster_data["normalizeWeights"],
-            toSelectedBones=True,
-        )
-        skin_cluster = temp[0]
-
-    else:
-        temp = cmds.skinCluster(skin_cluster, query=True, influence=True) or []  # type: ignore
-        existing: set[str] = (
-            set(cmds.ls(*temp, long=True) or []) if temp else set()
-        )
-        required: set[str] = (
-            set(cmds.ls(*joints, long=True)) if joints else set()
-        )
-        missing: list[str] = list(required - existing)
-        if missing:
-            cmds.skinCluster(
-                skin_cluster,
-                edit=True,
-                lockWeights=False,
-                weight=0.0,
-                addInfluence=missing,
-            )
-
-    all_influences: list[str] = (
-        cmds.skinCluster(skin_cluster, query=True, influence=True) or []  # type: ignore
-    )
-    locked_attrs: list[str] = []
-    for infl in all_influences:
-        lock_attr: str = f"{infl}.lockInfluenceWeights"
-        if cmds.objExists(lock_attr) and cmds.getAttr(lock_attr):
-            locked_attrs.append(lock_attr)
-            cmds.setAttr(lock_attr, False)
-
-    cmds.setAttr(f"{skin_cluster}.nw", 0)
-    cmds.setAttr(f"{skin_cluster}.envelope", 0)
-    try:
-        for point, weights in zip(points, weight_data):
-            cmds.skinPercent(
-                skin_cluster,
-                point,
-                relative=False,
-                transformValue=list(zip(joints, weights)),
-            )
-    finally:
-        for lock_attr in locked_attrs:
-            cmds.setAttr(lock_attr, True)
-
-        cmds.setAttr(f"{skin_cluster}.envelope", 1)
-        cmds.setAttr(
-            f"{skin_cluster}.nw", skin_cluster_data["normalizeWeights"]
-        )
-
-    return True
-
-
-def export_skin_weights(node: str, filename: str) -> bool:
-    """Exports skin weight data from the specified node to a JSON file.
-
-    Args:
-        node (str): The source skinned transform node name.
-        filename (str): The output file path (.swd).
-
-    Returns:
-        bool: True if the export succeeded, False otherwise.
-    """
-    shapes: list[str] = (
-        cmds.listRelatives(node, shapes=True, noIntermediate=True, path=True)
-        or []
-    )
-    if not shapes:
-        _logger.error("Failed to find shape node: %s", node)
-        return False
-
-    skin_cluster: str = find_related_skin_cluster(shapes[0])
-    if not skin_cluster:
-        _logger.error("Could not find skinCluster: %s", node)
-        return False
-
-    skin_cluster_data: dict[str, Any] = {
-        "skinningMethod": cmds.getAttr(f"{skin_cluster}.skm"),
-        "dropoffRate": cmds.getAttr(f"{skin_cluster}.dr"),
-        "maintainMaxInfluences": cmds.getAttr(f"{skin_cluster}.mmi"),
-        "maxInfluences": cmds.getAttr(f"{skin_cluster}.mi"),
-        "bindMethod": cmds.getAttr(f"{skin_cluster}.bm"),
-        "normalizeWeights": cmds.getAttr(f"{skin_cluster}.nw"),
-    }
-
-    joints: list[str] = (
-        cmds.skinCluster(skin_cluster, query=True, influence=True) or []  # type: ignore
-    )
-    points: list[str] = _get_deformable_points(shapes[0])
-    if not points:
-        _logger.error("Unsupported object type for export: %s", node)
-        return False
-
-    weight_data: list[list[float]] = []
-    position_data: list[list[float]] = []
-    for point in points:
-        data: list[float] = cmds.skinPercent(
-            skin_cluster, point, query=True, value=True
-        )  # type: ignore
-        weight_data.append(data)
-
-        position: list[float] = cmds.pointPosition(point, world=True)
-        position_data.append(position)
-
-    write_data: dict[str, Any] = {
-        "skinCluster": skin_cluster_data,
-        "joints": joints,
-        "weight": weight_data,
-        "position": position_data,
-    }
-
-    try:
-        with open(filename, "w", encoding="utf-8") as file_obj:
-            json.dump(write_data, file_obj, indent=4)
-
-    except OSError:
-        _logger.error("Failed to write file: %s", filename)
-        return False
-
-    return True
 
 
 def main(unique_id: str = "") -> None:

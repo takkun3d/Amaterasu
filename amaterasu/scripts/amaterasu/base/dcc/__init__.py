@@ -42,6 +42,7 @@ from amaterasu.base.dcc import (
     selection,
     sets,
     shape,
+    skin,
     space,
     viewport,
 )
@@ -53,6 +54,7 @@ from amaterasu.base.dcc.ui import (
     find_layout,
     find_menu_item,
     get_maya_window,
+    refresh_paint_skin_weights_ui,
     show_attribute_editor,
 )
 
@@ -73,11 +75,13 @@ __all__: list[str] = [
     "plugin",
     "project",
     "reference",
+    "refresh_paint_skin_weights_ui",
     "scene",
     "selection",
     "sets",
     "shape",
     "show_attribute_editor",
+    "skin",
     "space",
     "undo",
     "viewport",
