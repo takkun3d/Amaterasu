@@ -24,7 +24,8 @@ from __future__ import annotations
 from maya import cmds
 
 from amaterasu.base import utils
-from amaterasu.base.dcc.mesh import closest_vertex_ids, get_index
+from amaterasu.base.dcc.mesh.component import get_index
+from amaterasu.base.dcc.mesh.vertex import closest_vertex_ids
 from amaterasu.base.dcc.skin.node import (
     collect_points_by_shape,
     ensure_destination_skin_cluster,

@@ -23,7 +23,7 @@ from __future__ import annotations
 
 from maya.api import OpenMaya
 
-from amaterasu.base import dcc
+from amaterasu.base.dcc.node.dag import to_dag_path, to_shape_dag_path
 
 
 def closest_vertex_ids(
@@ -43,10 +43,10 @@ def closest_vertex_ids(
     """
     result: list[str] = []
 
-    src_dag: OpenMaya.MDagPath = dcc.node.to_dag_path(src_geo)
-    dst_dag: OpenMaya.MDagPath = dcc.node.to_dag_path(dst_geo)
-    src_mesh_dag: OpenMaya.MDagPath = dcc.node.to_shape_dag_path(src_dag)
-    dst_mesh_dag: OpenMaya.MDagPath = dcc.node.to_shape_dag_path(dst_dag)
+    src_dag: OpenMaya.MDagPath = to_dag_path(src_geo)
+    dst_dag: OpenMaya.MDagPath = to_dag_path(dst_geo)
+    src_mesh_dag: OpenMaya.MDagPath = to_shape_dag_path(src_dag)
+    dst_mesh_dag: OpenMaya.MDagPath = to_shape_dag_path(dst_dag)
     dst_full_path: str = dst_dag.fullPathName()
 
     world_matrix: OpenMaya.MMatrix = src_mesh_dag.inclusiveMatrix()

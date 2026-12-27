@@ -27,7 +27,9 @@ from maya import cmds, mel
 from maya.api import OpenMaya
 
 from amaterasu.base import utils
-from amaterasu.base.dcc import animation, mesh, node
+from amaterasu.base.dcc.animation import ANIM_CURVES_TYPE
+from amaterasu.base.dcc.mesh.component import to_vertex
+from amaterasu.base.dcc.node.dag import to_shape_dag_path
 
 POLY_COMPONENT_TAGS: tuple[str, ...] = (".e[", ".f[", ".map[", ".vtxFace[")
 
@@ -47,7 +49,7 @@ def filter_animated(nodes: list[str] | None = None) -> utils.Result:
     """
     result: utils.Result = utils.Result()
 
-    anim_curves: list[str] = cmds.ls(type=animation.ANIM_CURVES_TYPE)
+    anim_curves: list[str] = cmds.ls(type=ANIM_CURVES_TYPE)
 
     animated_set: set[str] = set()
     for curve in anim_curves:
@@ -189,7 +191,7 @@ def _extract_weighted_points(
         if comp.isNull():
             continue
 
-        shape_dag: OpenMaya.MDagPath = node.to_shape_dag_path(dag_path)
+        shape_dag: OpenMaya.MDagPath = to_shape_dag_path(dag_path)
         shape_path: str = shape_dag.fullPathName()
         shape_weights: dict[str, float] = weights_by_shape.setdefault(
             shape_path, {}
@@ -297,7 +299,7 @@ def get_soft_selection_weights(
 
     try:
         if poly_components:
-            converted: list[str] = mesh.to_vertex(poly_components)
+            converted: list[str] = to_vertex(poly_components)
             targets: list[str] = list(
                 dict.fromkeys(converted + other_components)
             )
