@@ -27,7 +27,6 @@ from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
 from maya import cmds, mel
-from maya.api import OpenMaya
 
 from amaterasu.base import dcc, framework, utils, widgets
 from amaterasu.base.qt import QtCore, QtWidgets
@@ -1460,38 +1459,6 @@ class MainWindow(framework.ToolWindow[Settings]):
         )
 
 
-# TODO: Consider moving to amaterasu.base (e.g., dcc.node or dcc.openmaya). ???
-def to_dag_path(node: str) -> OpenMaya.MDagPath:
-    """Converts a node name to an OpenMaya MDagPath.
-
-    Args:
-        node (str): The DAG node name or path.
-
-    Returns:
-        OpenMaya.MDagPath: The resolved MDagPath object.
-    """
-    selection: OpenMaya.MSelectionList = OpenMaya.MSelectionList()
-    selection.add(node)
-    return selection.getDagPath(0)  # type: ignore
-
-
-# TODO: Consider moving to amaterasu.base (e.g., dcc.node or dcc.openmaya). ???
-def to_shape_dag_path(node: OpenMaya.MDagPath) -> OpenMaya.MDagPath:
-    """Returns the shape MDagPath for the given transform or shape MDagPath.
-
-    Args:
-        node (OpenMaya.MDagPath): The input transform or shape MDagPath.
-
-    Returns:
-        OpenMaya.MDagPath: The shape MDagPath.
-    """
-    shape_dag: OpenMaya.MDagPath = OpenMaya.MDagPath(node)
-    if shape_dag.apiType() == OpenMaya.MFn.kTransform:
-        shape_dag.extendToShape()
-
-    return shape_dag
-
-
 # TODO: Consider moving to amaterasu.base (e.g., dcc.skin).
 def find_related_skin_cluster(skin_object: str) -> str:
     """Finds the skinCluster node bound to the specified object.
@@ -1566,54 +1533,6 @@ def unused_influences(skin_cluster: str) -> list[str]:
         cmds.skinCluster(skin_cluster, query=True, weightedInfluence=True) or []  # type: ignore
     )
     return [infl for infl in influences if infl not in weighted]
-
-
-# TODO: Consider moving to amaterasu.base (e.g., dcc.mesh or dcc.skin).
-def closest_vertex_ids(
-    src_geo: str,
-    dst_geo: str,
-    threshold: float,
-) -> list[str]:
-    """Returns destination vertices within a distance threshold of a source.
-
-    Args:
-        src_geo (str): The source mesh transform or shape node name.
-        dst_geo (str): The destination mesh transform or shape node name.
-        threshold (float): Maximum world-space distance to include a vertex.
-
-    Returns:
-        list[str]: Component names of destination vertices within threshold.
-    """
-    result: list[str] = []
-
-    src_dag: OpenMaya.MDagPath = to_dag_path(src_geo)
-    dst_dag: OpenMaya.MDagPath = to_dag_path(dst_geo)
-    src_mesh_dag: OpenMaya.MDagPath = to_shape_dag_path(src_dag)
-    dst_mesh_dag: OpenMaya.MDagPath = to_shape_dag_path(dst_dag)
-    dst_full_path: str = dst_dag.fullPathName()
-
-    world_matrix: OpenMaya.MMatrix = src_mesh_dag.inclusiveMatrix()
-    world_matrix_inv: OpenMaya.MMatrix = world_matrix.inverse()
-
-    dst_fn_mesh: OpenMaya.MFnMesh = OpenMaya.MFnMesh(dst_mesh_dag)
-    dst_points: OpenMaya.MPointArray = dst_fn_mesh.getPoints(
-        OpenMaya.MSpace.kWorld
-    )
-
-    intersector: OpenMaya.MMeshIntersector = OpenMaya.MMeshIntersector()
-    intersector.create(src_mesh_dag.node())
-
-    for i, point in enumerate(dst_points):  # type: ignore
-        point_in_src_local: OpenMaya.MPoint = point * world_matrix_inv
-        point_info: OpenMaya.MPointOnMesh = intersector.getClosestPoint(
-            point_in_src_local
-        )
-        closest_pt_local: OpenMaya.MPoint = OpenMaya.MPoint(point_info.point)
-        closest_pt_world: OpenMaya.MPoint = closest_pt_local * world_matrix
-        if point.distanceTo(closest_pt_world) < threshold:
-            result.append(f"{dst_full_path}.vtx[{i}]")
-
-    return result
 
 
 # TODO: Consider moving to amaterasu.base (e.g., dcc.skin).
@@ -2714,155 +2633,6 @@ def replace_influences(
 
 
 # TODO: Consider moving to amaterasu.base (e.g., dcc.skin).
-def _extract_weighted_points(
-    sel_list: OpenMaya.MSelectionList,
-    weights_by_shape: dict[str, dict[str, float]],
-) -> None:
-    """Extracts deformable components and soft selection weights from a list.
-
-    Args:
-        sel_list (OpenMaya.MSelectionList): Selection list from MRichSelection.
-        weights_by_shape (dict[str, dict[str, float]]): Output mapping of
-            full shape path to ``{component_name: soft_weight}``.
-    """
-    for i in range(sel_list.length()):
-        dag_path: OpenMaya.MDagPath
-        comp: OpenMaya.MObject
-        dag_path, comp = sel_list.getComponent(i)
-        if comp.isNull():
-            continue
-
-        shape_dag: OpenMaya.MDagPath = to_shape_dag_path(dag_path)
-        shape_path: str = shape_dag.fullPathName()
-        shape_weights: dict[str, float] = weights_by_shape.setdefault(
-            shape_path, {}
-        )
-        api_type: int = comp.apiType()
-
-        if api_type in (
-            OpenMaya.MFn.kMeshVertComponent,
-            OpenMaya.MFn.kCurveCVComponent,
-        ):
-            tag: str = (
-                "vtx" if api_type == OpenMaya.MFn.kMeshVertComponent else "cv"
-            )
-            fn_single: OpenMaya.MFnSingleIndexedComponent = (
-                OpenMaya.MFnSingleIndexedComponent(comp)
-            )
-            has_weights: bool = fn_single.hasWeights
-            for j in range(fn_single.elementCount):
-                idx: int = fn_single.element(j)
-                soft_w: float = (
-                    fn_single.weight(j).influence if has_weights else 1.0
-                )
-                if soft_w <= 0.0:
-                    continue
-
-                point: str = f"{shape_path}.{tag}[{idx}]"
-                shape_weights[point] = max(
-                    shape_weights.get(point, 0.0), soft_w
-                )
-
-        elif api_type == OpenMaya.MFn.kSurfaceCVComponent:
-            fn_double: OpenMaya.MFnDoubleIndexedComponent = (
-                OpenMaya.MFnDoubleIndexedComponent(comp)
-            )
-            has_weights = fn_double.hasWeights
-            for j in range(fn_double.elementCount):
-                u_idx: int
-                v_idx: int
-                u_idx, v_idx = fn_double.getElement(j)
-                soft_w = fn_double.weight(j).influence if has_weights else 1.0
-                if soft_w <= 0.0:
-                    continue
-
-                point = f"{shape_path}.cv[{u_idx}][{v_idx}]"
-                shape_weights[point] = max(
-                    shape_weights.get(point, 0.0), soft_w
-                )
-
-        elif api_type == OpenMaya.MFn.kLatticeComponent:
-            fn_triple: OpenMaya.MFnTripleIndexedComponent = (
-                OpenMaya.MFnTripleIndexedComponent(comp)
-            )
-            has_weights = fn_triple.hasWeights
-            for j in range(fn_triple.elementCount):
-                s_idx: int
-                t_idx: int
-                u_idx = 0
-                s_idx, t_idx, u_idx = fn_triple.getElement(j)
-                soft_w = fn_triple.weight(j).influence if has_weights else 1.0
-                if soft_w <= 0.0:
-                    continue
-
-                point = f"{shape_path}.pt[{s_idx}][{t_idx}][{u_idx}]"
-                shape_weights[point] = max(
-                    shape_weights.get(point, 0.0), soft_w
-                )
-
-
-# TODO: Consider moving to amaterasu.base (e.g., dcc.skin).
-def _collect_soft_selection_by_shape() -> dict[str, dict[str, float]]:
-    """Collects deformable points and their soft selection weights per shape.
-
-    Converts polygon edges, faces, UVs, and vertex-faces to vertices
-    temporarily so Maya evaluates soft selection falloff identically to a
-    vertex selection, then restores the original selection.
-
-    Returns:
-        dict[str, dict[str, float]]: Mapping of full shape paths to
-            ``{component_name: soft_weight}``.
-    """
-    original_selection: list[str] = cmds.ls(selection=True)
-    if not original_selection:
-        return {}
-
-    flat_selection: list[str] = cmds.ls(selection=True, flatten=True)
-    poly_components: list[str] = []
-    other_components: list[str] = []
-    for item in flat_selection:
-        if "." not in item:
-            continue
-
-        if any(tag in item for tag in (".e[", ".f[", ".map[", ".vtxFace[")):
-            poly_components.append(item)
-        else:
-            other_components.append(item)
-
-    switched_selection: bool = False
-    weights_by_shape: dict[str, dict[str, float]] = {}
-
-    try:
-        if poly_components:
-            converted: list[str] = dcc.mesh.to_vertex(poly_components)
-            targets: list[str] = list(
-                dict.fromkeys(converted + other_components)
-            )
-            if not targets:
-                return {}
-
-            cmds.select(*targets, replace=True)
-            switched_selection = True
-
-        rich_sel: OpenMaya.MRichSelection = OpenMaya.MGlobal.getRichSelection()
-        _extract_weighted_points(rich_sel.getSelection(), weights_by_shape)
-        try:
-            _extract_weighted_points(rich_sel.getSymmetry(), weights_by_shape)
-        except RuntimeError:
-            pass
-
-    finally:
-        if switched_selection:
-            cmds.select(*original_selection, replace=True)
-
-    return {
-        shape: point_map
-        for shape, point_map in weights_by_shape.items()
-        if point_map
-    }
-
-
-# TODO: Consider moving to amaterasu.base (e.g., dcc.skin).
 def _compute_soft_selection_weight_updates(
     weights: list[float],
     locked_flags: list[bool],
@@ -2979,7 +2749,7 @@ def assign_soft_selection_weights(
 
     target_long: str = matches[0]
     weights_by_shape: dict[str, dict[str, float]] = (
-        _collect_soft_selection_by_shape()
+        dcc.selection.get_soft_selection_weights()
     )
     if not weights_by_shape:
         _logger.error("Select deformable components with soft selection.")
@@ -3228,7 +2998,9 @@ def select_masked_transfer_vertices(
             continue
 
         for src in valid_srcs:
-            matched_vertices.extend(closest_vertex_ids(src, dst, threshold))
+            matched_vertices.extend(
+                dcc.mesh.closest_vertex_ids(src, dst, threshold)
+            )
 
     for shape, points in points_by_shape.items():
         if cmds.nodeType(shape) != "mesh":
@@ -3246,7 +3018,7 @@ def select_masked_transfer_vertices(
             continue
 
         for src in valid_srcs:
-            for vtx in closest_vertex_ids(src, parents[0], threshold):
+            for vtx in dcc.mesh.closest_vertex_ids(src, parents[0], threshold):
                 if dcc.mesh.get_index(vtx) in allowed_indices:
                     matched_vertices.append(vtx)
 
@@ -3426,7 +3198,7 @@ def masked_transfer_skin_weight(
                 continue
 
             for dst_node, allowed_indices in targets:
-                masked_vertices: list[str] = closest_vertex_ids(
+                masked_vertices: list[str] = dcc.mesh.closest_vertex_ids(
                     src, dst_node, threshold
                 )
                 if allowed_indices is not None:

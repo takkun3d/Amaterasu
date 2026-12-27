@@ -27,59 +27,57 @@ conventions) to keep tool logic clean and decoupled from direct DCC API calls.
 """
 
 from __future__ import annotations
-from amaterasu.base.dcc.node.display import set_xray, set_display_local_axis
+
+from amaterasu.base.dcc.node.dag import to_dag_path, to_shape_dag_path
+from amaterasu.base.dcc.node.display import set_display_local_axis, set_xray
 from amaterasu.base.dcc.node.drawing import (
     INDEX_COLOR_NAMES,
+    clear_drawing_color,
     set_drawing_index_color,
     set_drawing_rgb_color,
-    clear_drawing_color,
-)
-from amaterasu.base.dcc.node.history import (
-    show_history,
-    hide_history,
-    delete_history,
-    remove_intermediate_objects,
-)
-from amaterasu.base.dcc.node.name import (
-    normalize_shape_name,
-    normalize_shading_engine_name,
-    remove_pasted_prefixes,
-    get_namespace,
-    get_namespaces,
-    get_namespace_group,
-)
-from amaterasu.base.dcc.node.outliner import (
-    set_outliner_color,
-    clear_outliner_color,
-    sort,
 )
 from amaterasu.base.dcc.node.hierarchy import get_children
+from amaterasu.base.dcc.node.history import (
+    delete_history,
+    hide_history,
+    remove_intermediate_objects,
+    show_history,
+)
+from amaterasu.base.dcc.node.name import (
+    get_namespace,
+    get_namespace_group,
+    get_namespaces,
+    normalize_shading_engine_name,
+    normalize_shape_name,
+    remove_pasted_prefixes,
+)
+from amaterasu.base.dcc.node.outliner import (
+    clear_outliner_color,
+    set_outliner_color,
+    sort,
+)
 
 __all__: list[str] = [
-    # display
-    "set_xray",
-    "set_display_local_axis",
-    # drawing
     "INDEX_COLOR_NAMES",
+    "clear_drawing_color",
+    "clear_outliner_color",
+    "delete_history",
+    "get_children",
+    "get_namespace",
+    "get_namespace_group",
+    "get_namespaces",
+    "hide_history",
+    "normalize_shading_engine_name",
+    "normalize_shape_name",
+    "remove_intermediate_objects",
+    "remove_pasted_prefixes",
+    "set_display_local_axis",
     "set_drawing_index_color",
     "set_drawing_rgb_color",
-    "clear_drawing_color",
-    # history
-    "show_history",
-    "hide_history",
-    "delete_history",
-    "remove_intermediate_objects",
-    # name
-    "normalize_shape_name",
-    "normalize_shading_engine_name",
-    "remove_pasted_prefixes",
-    "get_namespace",
-    "get_namespaces",
-    "get_namespace_group",
-    # outliner
     "set_outliner_color",
-    "clear_outliner_color",
+    "set_xray",
+    "show_history",
     "sort",
-    # hierarchy
-    "get_children",
+    "to_dag_path",
+    "to_shape_dag_path",
 ]

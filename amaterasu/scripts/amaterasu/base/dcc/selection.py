@@ -20,10 +20,16 @@
 """Provides utilities for managing Maya node selections and filtering."""
 
 from __future__ import annotations
+
 from itertools import product
+
 from maya import cmds, mel
+from maya.api import OpenMaya
+
 from amaterasu.base import utils
-from amaterasu.base.dcc import animation
+from amaterasu.base.dcc import animation, mesh, node
+
+POLY_COMPONENT_TAGS: tuple[str, ...] = (".e[", ".f[", ".map[", ".vtxFace[")
 
 
 def filter_animated(nodes: list[str] | None = None) -> utils.Result:
@@ -90,12 +96,12 @@ def get_selected_channel_box_plugs(
             list[str]: A list of combined plug strings (e.g., ['node.attr']).
         """
         _plugs: list[str] = []
-        for node, attr in product(nodes or [], attrs or []):
-            long_attr: str = cmds.attributeName(f"{node}.{attr}", long=True)
+        for n, attr in product(nodes or [], attrs or []):
+            long_attr: str = cmds.attributeName(f"{n}.{attr}", long=True)
             if is_attribute_only:
                 _plugs.append(long_attr)
             else:
-                _plugs.append(f"{node}.{long_attr}")
+                _plugs.append(f"{n}.{long_attr}")
 
         return _plugs
 
@@ -126,9 +132,7 @@ def get_selected_channel_box_plugs(
     plugs.extend(
         _get_plugs(
             cmds.channelBox(cb_name, query=True, outputObjectList=True),  # type: ignore
-            cmds.channelBox(
-                cb_name, query=True, selectedOutputAttributes=True
-            ),  # type: ignore
+            cmds.channelBox(cb_name, query=True, selectedOutputAttributes=True),  # type: ignore
         )
     )
 
@@ -165,3 +169,155 @@ def get_selected_display_layers() -> list[str]:
         selected_layers.append(layer_name)
 
     return selected_layers
+
+
+def _extract_weighted_points(
+    sel_list: OpenMaya.MSelectionList,
+    weights_by_shape: dict[str, dict[str, float]],
+) -> None:
+    """Extracts deformable components and soft selection weights from a list.
+
+    Args:
+        sel_list (OpenMaya.MSelectionList): Selection list from MRichSelection.
+        weights_by_shape (dict[str, dict[str, float]]): Output mapping of
+            full shape paths to ``{component_name: soft_weight}``.
+    """
+    for i in range(sel_list.length()):
+        dag_path: OpenMaya.MDagPath
+        comp: OpenMaya.MObject
+        dag_path, comp = sel_list.getComponent(i)
+        if comp.isNull():
+            continue
+
+        shape_dag: OpenMaya.MDagPath = node.to_shape_dag_path(dag_path)
+        shape_path: str = shape_dag.fullPathName()
+        shape_weights: dict[str, float] = weights_by_shape.setdefault(
+            shape_path, {}
+        )
+        api_type: int = comp.apiType()
+
+        if api_type in (
+            OpenMaya.MFn.kMeshVertComponent,
+            OpenMaya.MFn.kCurveCVComponent,
+        ):
+            tag: str = (
+                "vtx" if api_type == OpenMaya.MFn.kMeshVertComponent else "cv"
+            )
+            fn_single: OpenMaya.MFnSingleIndexedComponent = (
+                OpenMaya.MFnSingleIndexedComponent(comp)
+            )
+            has_weights: bool = fn_single.hasWeights
+            for j in range(fn_single.elementCount):
+                idx: int = fn_single.element(j)
+                soft_w: float = (
+                    fn_single.weight(j).influence if has_weights else 1.0
+                )
+                if soft_w <= 0.0:
+                    continue
+
+                point: str = f"{shape_path}.{tag}[{idx}]"
+                shape_weights[point] = max(
+                    shape_weights.get(point, 0.0), soft_w
+                )
+
+        elif api_type == OpenMaya.MFn.kSurfaceCVComponent:
+            fn_double: OpenMaya.MFnDoubleIndexedComponent = (
+                OpenMaya.MFnDoubleIndexedComponent(comp)
+            )
+            has_weights = fn_double.hasWeights
+            for j in range(fn_double.elementCount):
+                cv_u: int
+                cv_v: int
+                cv_u, cv_v = fn_double.getElement(j)
+                soft_w = fn_double.weight(j).influence if has_weights else 1.0
+                if soft_w <= 0.0:
+                    continue
+
+                point = f"{shape_path}.cv[{cv_u}][{cv_v}]"
+                shape_weights[point] = max(
+                    shape_weights.get(point, 0.0), soft_w
+                )
+
+        elif api_type == OpenMaya.MFn.kLatticeComponent:
+            fn_triple: OpenMaya.MFnTripleIndexedComponent = (
+                OpenMaya.MFnTripleIndexedComponent(comp)
+            )
+            has_weights = fn_triple.hasWeights
+            for j in range(fn_triple.elementCount):
+                lat_s: int
+                lat_t: int
+                lat_u: int
+                lat_s, lat_t, lat_u = fn_triple.getElement(j)
+                soft_w = fn_triple.weight(j).influence if has_weights else 1.0
+                if soft_w <= 0.0:
+                    continue
+
+                point = f"{shape_path}.pt[{lat_s}][{lat_t}][{lat_u}]"
+                shape_weights[point] = max(
+                    shape_weights.get(point, 0.0), soft_w
+                )
+
+
+def get_soft_selection_weights(
+    include_symmetry: bool = True,
+) -> dict[str, dict[str, float]]:
+    """Collects deformable points and their soft selection weights per shape.
+
+    Converts polygon edges, faces, UVs, and vertex-faces to vertices
+    temporarily so Maya evaluates soft selection falloff identically to a
+    vertex selection, then restores the original selection. When soft
+    selection is disabled, selected components are returned with weight 1.0.
+
+    Args:
+        include_symmetry (bool, optional): Whether to include Maya's symmetry
+            selection. Defaults to True.
+
+    Returns:
+        dict[str, dict[str, float]]: Mapping of full shape paths to
+            ``{component_name: soft_weight}``.
+    """
+    original_selection: list[str] = cmds.ls(selection=True)
+    if not original_selection:
+        return {}
+
+    flat_selection: list[str] = cmds.ls(selection=True, flatten=True)
+    poly_components: list[str] = []
+    other_components: list[str] = []
+    for item in flat_selection:
+        if "." not in item:
+            continue
+
+        if any(tag in item for tag in POLY_COMPONENT_TAGS):
+            poly_components.append(item)
+        else:
+            other_components.append(item)
+
+    switched_selection: bool = False
+    weights_by_shape: dict[str, dict[str, float]] = {}
+
+    try:
+        if poly_components:
+            converted: list[str] = mesh.to_vertex(poly_components)
+            targets: list[str] = list(
+                dict.fromkeys(converted + other_components)
+            )
+            if not targets:
+                return {}
+
+            cmds.select(*targets, replace=True)
+            switched_selection = True
+
+        rich_sel: OpenMaya.MRichSelection = OpenMaya.MGlobal.getRichSelection()
+        _extract_weighted_points(rich_sel.getSelection(), weights_by_shape)
+        if include_symmetry:
+            _extract_weighted_points(rich_sel.getSymmetry(), weights_by_shape)
+
+    finally:
+        if switched_selection:
+            cmds.select(*original_selection, replace=True)
+
+    return {
+        shape: point_map
+        for shape, point_map in weights_by_shape.items()
+        if point_map
+    }
