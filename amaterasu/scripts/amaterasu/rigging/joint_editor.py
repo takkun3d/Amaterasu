@@ -72,6 +72,10 @@ _PARAM_COMP_PATTERN: re.Pattern[str] = re.compile(
     r"^(u|v|uv|sf|ep)\[([^\]]+)\](?:\[([^\]]+)\])?$"
 )
 
+HIERARCHY_CHAIN: int = 0
+HIERARCHY_PARALLEL: int = 1
+HIERARCHY_MODES: tuple[str, ...] = ("Chain", "Parallel")
+
 
 class _ComponentSample(NamedTuple):
     """Sampled world-space position and orientation vectors for a target.
@@ -99,6 +103,10 @@ class Settings(framework.ToolSettings):
             joints from selection (0: Center, 1: Each).
         create_orientation (framework.Variant[int]): Orientation mode for
             creating joints from selection (0: World, 1: Component).
+        divide_count (framework.Variant[int]): Number of equal segments when
+            dividing between start and end nodes.
+        divide_hierarchy (framework.Variant[int]): Hierarchy layout for
+            divided joints (0: Chain, 1: Parallel).
         across (framework.Variant[int]): The mirror plane index
             (0: XY, 1: YZ, 2: XZ).
         function (framework.Variant[int]): The mirror function index
@@ -113,6 +121,8 @@ class Settings(framework.ToolSettings):
     current_tab: framework.Variant[int] = framework.Variant(0)
     create_placement: framework.Variant[int] = framework.Variant(0)
     create_orientation: framework.Variant[int] = framework.Variant(1)
+    divide_count: framework.Variant[int] = framework.Variant(2)
+    divide_hierarchy: framework.Variant[int] = framework.Variant(0)
     across: framework.Variant[int] = framework.Variant(1)
     function: framework.Variant[int] = framework.Variant(0)
     search: framework.Variant[str] = framework.Variant("_L_")
@@ -196,6 +206,114 @@ class CreateFromSelectionWidget(QtWidgets.QWidget):
             value (int): The orientation mode index to select.
         """
         self.__orientation.setCurrentIndex(value)
+
+
+class DivideJointWidget(QtWidgets.QWidget):
+    """Widget for creating evenly divided joints between two nodes.
+
+    Attributes:
+        apply_requested (QtCore.Signal): Emitted when the divide button is
+            clicked.
+    """
+
+    apply_requested: QtCore.Signal = QtCore.Signal()
+
+    def __init__(
+        self,
+        parent: QtWidgets.QWidget | None = None,
+        flag: QtCore.Qt.WindowType = QtCore.Qt.WindowType.Widget,
+    ) -> None:
+        """Initializes the divide joint widget.
+
+        Args:
+            parent (QtWidgets.QWidget | None, optional): The parent widget.
+                Defaults to None.
+            flag (QtCore.Qt.WindowType, optional): The Qt window flags.
+                Defaults to Widget.
+        """
+        super().__init__(parent, flag)
+
+        main_layout: QtWidgets.QVBoxLayout = QtWidgets.QVBoxLayout(self)
+        main_layout.setContentsMargins(0, 0, 0, 0)
+
+        form_layout: widgets.FormLayout = widgets.FormLayout(self)
+        form_layout.setContentsMargins(0, 0, 0, 0)
+        main_layout.addLayout(form_layout)
+
+        self.__start: widgets.NodePicker = widgets.NodePicker(
+            self, multi_select=False
+        )
+        self.__start.set_placeholder_text("Start node (selection if empty)")
+        form_layout.addRow(widgets.FormLabel("Start"), self.__start)
+
+        self.__end: widgets.NodePicker = widgets.NodePicker(
+            self, multi_select=False
+        )
+        self.__end.set_placeholder_text("End node (selection if empty)")
+        form_layout.addRow(widgets.FormLabel("End"), self.__end)
+
+        self.__divisions: QtWidgets.QSpinBox = QtWidgets.QSpinBox(self)
+        self.__divisions.setRange(2, 100)
+        self.__divisions.setMinimumWidth(50)
+        form_layout.addRow(widgets.FormLabel("Divisions"), self.__divisions)
+
+        self.__hierarchy: QtWidgets.QComboBox = QtWidgets.QComboBox(self)
+        self.__hierarchy.addItems(HIERARCHY_MODES)
+        form_layout.addRow(widgets.FormLabel("Hierarchy"), self.__hierarchy)
+
+        button: QtWidgets.QPushButton = QtWidgets.QPushButton(
+            "Divide Joints", self
+        )
+        button.clicked.connect(self.apply_requested.emit)
+        main_layout.addWidget(button)
+
+    def start(self) -> str:
+        """Returns the registered start node name.
+
+        Returns:
+            str: The start node name, or an empty string.
+        """
+        return self.__start.text().strip()
+
+    def end(self) -> str:
+        """Returns the registered end node name.
+
+        Returns:
+            str: The end node name, or an empty string.
+        """
+        return self.__end.text().strip()
+
+    def divisions(self) -> int:
+        """Returns the number of segments to divide into.
+
+        Returns:
+            int: The segment count.
+        """
+        return self.__divisions.value()
+
+    def set_divisions(self, value: int) -> None:
+        """Sets the number of segments to divide into.
+
+        Args:
+            value (int): The segment count to set.
+        """
+        self.__divisions.setValue(value)
+
+    def hierarchy(self) -> int:
+        """Returns the selected hierarchy mode index.
+
+        Returns:
+            int: The hierarchy mode index (0: Chain, 1: Parallel).
+        """
+        return self.__hierarchy.currentIndex()
+
+    def set_hierarchy(self, value: int) -> None:
+        """Sets the hierarchy mode index.
+
+        Args:
+            value (int): The hierarchy mode index to select.
+        """
+        self.__hierarchy.setCurrentIndex(value)
 
 
 class MirrorJointWidget(QtWidgets.QWidget):
@@ -715,6 +833,7 @@ class MainWindow(framework.ToolWindow[Settings]):
         self.__utilities: UtilitiesWidget
         self.__tab_widget: QtWidgets.QTabWidget
         self.__create_from_selection: CreateFromSelectionWidget
+        self.__divide_joint: DivideJointWidget
         self.__mirror_joint: MirrorJointWidget
 
     def _create_tab_page(
@@ -761,11 +880,17 @@ class MainWindow(framework.ToolWindow[Settings]):
             self.apply_create_from_selection
         )
 
+        self.__divide_joint = DivideJointWidget(parent)
+        self.__divide_joint.apply_requested.connect(self.apply_divide_joints)
+
         self.__mirror_joint = MirrorJointWidget(parent)
         self.__mirror_joint.apply_requested.connect(self.apply_mirror)
 
         self.__tab_widget.addTab(
-            self._create_tab_page(self.__create_from_selection),
+            self._create_tab_page(
+                self.__create_from_selection,
+                self.__divide_joint,
+            ),
             "Create",
         )
         self.__tab_widget.addTab(
@@ -791,6 +916,14 @@ class MainWindow(framework.ToolWindow[Settings]):
         settings.create_orientation.bind(
             setter=self.__create_from_selection.set_orientation,
             getter=self.__create_from_selection.orientation,
+        )
+        settings.divide_count.bind(
+            setter=self.__divide_joint.set_divisions,
+            getter=self.__divide_joint.divisions,
+        )
+        settings.divide_hierarchy.bind(
+            setter=self.__divide_joint.set_hierarchy,
+            getter=self.__divide_joint.hierarchy,
         )
         settings.across.bind(
             setter=self.__mirror_joint.set_across,
@@ -829,6 +962,137 @@ class MainWindow(framework.ToolWindow[Settings]):
             _logger.error(
                 "No supported components or objects found in selection."
             )
+            return
+
+        cmds.select(*created, replace=True)
+
+    def _resolve_divide_targets(self) -> tuple[str, str]:
+        """Resolves start and end nodes from UI pickers or current selection.
+
+        Returns:
+            tuple[str, str]: Resolved (start, end) full DAG paths, or ("", "")
+                if validation fails.
+        """
+        start: str = self.__divide_joint.start()
+        end: str = self.__divide_joint.end()
+
+        if not start and not end:
+            selection: list[str] = cmds.ls(
+                selection=True, type="transform", long=True
+            )
+            if len(selection) == 1:
+                if cmds.nodeType(selection[0]) == "joint":
+                    children: list[str] = (
+                        cmds.listRelatives(
+                            selection[0],
+                            children=True,
+                            fullPath=True,
+                            type="joint",
+                        )
+                        or []
+                    )
+                    if children:
+                        start, end = selection[0], children[0]
+                if not end:
+                    _logger.error(
+                        "Select two nodes, or a joint with a child joint."
+                    )
+                    return "", ""
+            elif len(selection) >= 2:
+                start, end = selection[0], selection[1]
+            else:
+                _logger.error("Select start and end nodes to divide.")
+                return "", ""
+
+        elif start and not end:
+            if not cmds.objExists(start):
+                _logger.error("Invalid or missing start node: %s", start)
+                return "", ""
+            start_long: str = cmds.ls(start, long=True)[0]
+            selection = [
+                item
+                for item in cmds.ls(selection=True, type="transform", long=True)
+                if item != start_long
+            ]
+            if selection:
+                end = selection[0]
+            else:
+                children = (
+                    cmds.listRelatives(
+                        start_long,
+                        children=True,
+                        fullPath=True,
+                        type="joint",
+                    )
+                    or []
+                )
+                if children:
+                    end = children[0]
+                else:
+                    _logger.error("Select or specify an end node.")
+                    return "", ""
+
+        elif not start and end:
+            if not cmds.objExists(end):
+                _logger.error("Invalid or missing end node: %s", end)
+                return "", ""
+            end_long: str = cmds.ls(end, long=True)[0]
+            selection = [
+                item
+                for item in cmds.ls(selection=True, type="transform", long=True)
+                if item != end_long
+            ]
+            if selection:
+                start = selection[0]
+            else:
+                parents: list[str] = (
+                    cmds.listRelatives(
+                        end_long,
+                        parent=True,
+                        fullPath=True,
+                        type="joint",
+                    )
+                    or []
+                )
+                if parents:
+                    start = parents[0]
+                else:
+                    _logger.error("Select or specify a start node.")
+                    return "", ""
+
+        for label, node in (("start", start), ("end", end)):
+            if not cmds.objExists(node):
+                _logger.error("Invalid or missing %s node: %s", label, node)
+                return "", ""
+
+        resolved_start: str = cmds.ls(start, long=True)[0]
+        resolved_end: str = cmds.ls(end, long=True)[0]
+        if resolved_start == resolved_end:
+            _logger.error("Start and end nodes must be different.")
+            return "", ""
+
+        return resolved_start, resolved_end
+
+    @dcc.undo
+    def apply_divide_joints(self) -> None:
+        """Validates targets and creates evenly divided joints."""
+        self.save_settings()
+
+        start: str
+        end: str
+        start, end = self._resolve_divide_targets()
+        if not start or not end:
+            return
+
+        settings: Settings = self.tool_settings()
+        created: list[str] = divide_joints(
+            start,
+            end,
+            divisions=settings.divide_count.value(),
+            parallel=settings.divide_hierarchy.value() == HIERARCHY_PARALLEL,
+        )
+        if not created:
+            _logger.error("Could not divide between the specified nodes.")
             return
 
         cmds.select(*created, replace=True)
@@ -2503,6 +2767,126 @@ def set_display_local_axis(joints: list[str], visible: bool) -> None:
     """
     for joint in joints:
         safe_set_attr(f"{joint}.displayLocalAxis", visible)
+
+
+def divide_joints(
+    start_node: str,
+    end_node: str,
+    divisions: int = 2,
+    parallel: bool = False,
+    primary_axis: int = AXIS_X,
+    secondary_axis: int = AXIS_Y,
+) -> list[str]:
+    """Creates evenly spaced joints between start and end nodes.
+
+    If end_node is a direct child of a joint start_node, inserts intermediate
+    joints between them (either chained with end_node re-parented, or placed
+    in parallel under start_node). Otherwise, creates a new set of joints
+    spanning from start_node to end_node (inclusive) under the world root.
+
+    Args:
+        start_node (str): Start node name or DAG path.
+        end_node (str): End node name or DAG path.
+        divisions (int, optional): Number of equal segments (minimum 2).
+            Defaults to 2.
+        parallel (bool, optional): If True, places created joints as siblings
+            instead of chaining them. Defaults to False.
+        primary_axis (int, optional): Primary aim axis index.
+            Defaults to AXIS_X.
+        secondary_axis (int, optional): Secondary up axis index.
+            Defaults to AXIS_Y.
+
+    Returns:
+        list[str]: Full DAG paths of the newly created joints.
+    """
+    if divisions < 2:
+        return []
+
+    start_path: str = cmds.ls(start_node, long=True)[0]
+    end_path: str = cmds.ls(end_node, long=True)[0]
+    if start_path == end_path:
+        return []
+
+    start_pos: OpenMaya.MVector = _world_position(start_path)
+    end_pos: OpenMaya.MVector = _world_position(end_path)
+    span_vec: OpenMaya.MVector = end_pos - start_pos
+    if span_vec.length() < 1e-6:
+        return []
+
+    start_world_rot: OpenMaya.MMatrix = _rotation_matrix(
+        dcc.node.to_dag_path(start_path).inclusiveMatrix()
+    )
+    start_primary: OpenMaya.MVector = _matrix_axis(
+        start_world_rot, primary_axis
+    )
+    start_secondary: OpenMaya.MVector = _matrix_axis(
+        start_world_rot, secondary_axis
+    )
+
+    if start_primary * span_vec.normal() >= 1.0 - 1e-5:
+        target_world_rot: OpenMaya.MMatrix = start_world_rot
+    else:
+        target_world_rot = _build_aim_matrix(
+            span_vec, start_secondary, primary_axis, secondary_axis
+        )
+
+    is_start_joint: bool = cmds.nodeType(start_path) == "joint"
+    radius: float | None = (
+        float(cmds.getAttr(f"{start_path}.radius")) if is_start_joint else None
+    )
+
+    end_parents: list[str] = (
+        cmds.listRelatives(end_path, parent=True, fullPath=True) or []
+    )
+    is_direct_child: bool = bool(
+        is_start_joint and end_parents and end_parents[0] == start_path
+    )
+
+    end_uuid: str = cmds.ls(end_path, uuid=True)[0]
+    step_indices: range = (
+        range(1, divisions) if is_direct_child else range(divisions + 1)
+    )
+    base_parent: str | None = start_path if is_direct_child else None
+
+    cmds.select(clear=True)
+    created_uuids: list[str] = []
+    prev_parent: str | None = base_parent
+
+    for step in step_indices:
+        ratio: float = float(step) / float(divisions)
+        pos: OpenMaya.MVector = start_pos + (span_vec * ratio)
+        parent_node: str | None = base_parent if parallel else prev_parent
+
+        if parent_node is not None:
+            joint: str = cmds.createNode(
+                "joint", parent=parent_node, skipSelect=True
+            )
+        else:
+            joint = cmds.createNode("joint", skipSelect=True)
+
+        joint_long: str = cmds.ls(joint, long=True)[0]
+        _apply_world_position(joint_long, pos)
+        _apply_world_rotation_to_orient(joint_long, target_world_rot)
+        if radius is not None:
+            cmds.setAttr(f"{joint_long}.radius", radius)
+
+        created_uuids.append(cmds.ls(joint_long, uuid=True)[0])
+        if not parallel:
+            prev_parent = joint_long
+
+    if is_direct_child and not parallel and prev_parent is not None:
+        resolved_end: list[str] = cmds.ls(end_uuid, long=True) or []
+        if resolved_end:
+            with _unlocked_attributes([resolved_end[0]]):
+                cmds.parent(resolved_end[0], prev_parent)
+
+    result: list[str] = []
+    for uuid in created_uuids:
+        resolved: list[str] = cmds.ls(uuid, long=True) or []
+        if resolved:
+            result.append(resolved[0])
+
+    return result
 
 
 def main(unique_id: str = "") -> None:
