@@ -406,6 +406,18 @@ class UtilitiesWidget(QtWidgets.QWidget):
         layout.addLayout(row_2)
         self._add_icon_button(
             row_2,
+            "a_show_local_axis.png",
+            "Show Local Rotation Axes (Selected joints, or all if none selected)",
+            partial(self.set_display_local_axis, True),
+        )
+        self._add_icon_button(
+            row_2,
+            "a_hide_local_axis.png",
+            "Hide Local Rotation Axes (Selected joints, or all if none selected)",
+            partial(self.set_display_local_axis, False),
+        )
+        self._add_icon_button(
+            row_2,
             "a_select.png",
             "Select End Joints (Selected hierarchy, or all if none selected)",
             self.select_end_joints,
@@ -645,6 +657,24 @@ class UtilitiesWidget(QtWidgets.QWidget):
 
         for joint in joints:
             safe_set_attr(f"{joint}.useObjectColor", 0)
+
+    @dcc.undo
+    def set_display_local_axis(self, visible: bool) -> None:
+        """Sets local rotation axis visibility for selected or all joints.
+
+        Args:
+            visible (bool): True to show local axes, False to hide them.
+        """
+        selection: list[str] = cmds.ls(selection=True, long=True)
+        joints: list[str] = resolve_target_joints(
+            selection or None,
+            include_hierarchy=False,
+        )
+        if not joints:
+            _logger.warning("No joints found.")
+            return
+
+        set_display_local_axis(joints, visible)
 
     @dcc.undo
     def select_end_joints(self) -> None:
@@ -2461,6 +2491,18 @@ def create_joints_from_selection(
         created.append(joint)
 
     return created
+
+
+def set_display_local_axis(joints: list[str], visible: bool) -> None:
+    """Sets displayLocalAxis visibility on the given joints.
+
+    Args:
+        joints (list[str]): Target joint names or DAG paths.
+        visible (bool): True to enable local rotation axis display, False to
+            disable it.
+    """
+    for joint in joints:
+        safe_set_attr(f"{joint}.displayLocalAxis", visible)
 
 
 def main(unique_id: str = "") -> None:
