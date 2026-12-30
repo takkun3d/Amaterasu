@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import math
 import re
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from functools import partial
 from itertools import pairwise, product
@@ -76,6 +76,10 @@ HIERARCHY_CHAIN: int = 0
 HIERARCHY_PARALLEL: int = 1
 HIERARCHY_MODES: tuple[str, ...] = ("Chain", "Parallel")
 
+_ISOPARM_PATTERN: re.Pattern[str] = re.compile(
+    r"^(u|v)\[([^\]]+)\](?:\[([^\]]+)\])?$"
+)
+
 
 class _ComponentSample(NamedTuple):
     """Sampled world-space position and orientation vectors for a target.
@@ -107,6 +111,8 @@ class Settings(framework.ToolSettings):
             dividing between start and end nodes.
         divide_hierarchy (framework.Variant[int]): Hierarchy layout for
             divided joints (0: Chain, 1: Parallel).
+        curve_divisions (framework.Variant[int]): Number of equal segments
+            when creating a joint chain along a curve.
         across (framework.Variant[int]): The mirror plane index
             (0: XY, 1: YZ, 2: XZ).
         function (framework.Variant[int]): The mirror function index
@@ -123,6 +129,7 @@ class Settings(framework.ToolSettings):
     create_orientation: framework.Variant[int] = framework.Variant(1)
     divide_count: framework.Variant[int] = framework.Variant(2)
     divide_hierarchy: framework.Variant[int] = framework.Variant(0)
+    curve_divisions: framework.Variant[int] = framework.Variant(4)
     across: framework.Variant[int] = framework.Variant(1)
     function: framework.Variant[int] = framework.Variant(0)
     search: framework.Variant[str] = framework.Variant("_L_")
@@ -314,6 +321,66 @@ class DivideJointWidget(QtWidgets.QWidget):
             value (int): The hierarchy mode index to select.
         """
         self.__hierarchy.setCurrentIndex(value)
+
+
+class CreateFromCurveWidget(QtWidgets.QWidget):
+    """Widget for creating joint chains along curves or NURBS isoparms.
+
+    Attributes:
+        apply_requested (QtCore.Signal): Emitted when the create button is
+            clicked.
+    """
+
+    apply_requested: QtCore.Signal = QtCore.Signal()
+
+    def __init__(
+        self,
+        parent: QtWidgets.QWidget | None = None,
+        flag: QtCore.Qt.WindowType = QtCore.Qt.WindowType.Widget,
+    ) -> None:
+        """Initializes the create from curve widget.
+
+        Args:
+            parent (QtWidgets.QWidget | None, optional): The parent widget.
+                Defaults to None.
+            flag (QtCore.Qt.WindowType, optional): The Qt window flags.
+                Defaults to Widget.
+        """
+        super().__init__(parent, flag)
+
+        main_layout: QtWidgets.QVBoxLayout = QtWidgets.QVBoxLayout(self)
+        main_layout.setContentsMargins(0, 0, 0, 0)
+
+        form_layout: widgets.FormLayout = widgets.FormLayout(self)
+        form_layout.setContentsMargins(0, 0, 0, 0)
+        main_layout.addLayout(form_layout)
+
+        self.__divisions: QtWidgets.QSpinBox = QtWidgets.QSpinBox(self)
+        self.__divisions.setRange(1, 200)
+        self.__divisions.setMinimumWidth(50)
+        form_layout.addRow(widgets.FormLabel("Divisions"), self.__divisions)
+
+        button: QtWidgets.QPushButton = QtWidgets.QPushButton(
+            "Create from Curve / Isoparm", self
+        )
+        button.clicked.connect(self.apply_requested.emit)
+        main_layout.addWidget(button)
+
+    def divisions(self) -> int:
+        """Returns the number of segments along the curve.
+
+        Returns:
+            int: The segment count.
+        """
+        return self.__divisions.value()
+
+    def set_divisions(self, value: int) -> None:
+        """Sets the number of segments along the curve.
+
+        Args:
+            value (int): The segment count to set.
+        """
+        self.__divisions.setValue(value)
 
 
 class MirrorJointWidget(QtWidgets.QWidget):
@@ -834,6 +901,7 @@ class MainWindow(framework.ToolWindow[Settings]):
         self.__tab_widget: QtWidgets.QTabWidget
         self.__create_from_selection: CreateFromSelectionWidget
         self.__divide_joint: DivideJointWidget
+        self.__create_from_curve: CreateFromCurveWidget
         self.__mirror_joint: MirrorJointWidget
 
     def _create_tab_page(
@@ -883,6 +951,11 @@ class MainWindow(framework.ToolWindow[Settings]):
         self.__divide_joint = DivideJointWidget(parent)
         self.__divide_joint.apply_requested.connect(self.apply_divide_joints)
 
+        self.__create_from_curve = CreateFromCurveWidget(parent)
+        self.__create_from_curve.apply_requested.connect(
+            self.apply_create_from_curve
+        )
+
         self.__mirror_joint = MirrorJointWidget(parent)
         self.__mirror_joint.apply_requested.connect(self.apply_mirror)
 
@@ -890,6 +963,7 @@ class MainWindow(framework.ToolWindow[Settings]):
             self._create_tab_page(
                 self.__create_from_selection,
                 self.__divide_joint,
+                self.__create_from_curve,
             ),
             "Create",
         )
@@ -924,6 +998,10 @@ class MainWindow(framework.ToolWindow[Settings]):
         settings.divide_hierarchy.bind(
             setter=self.__divide_joint.set_hierarchy,
             getter=self.__divide_joint.hierarchy,
+        )
+        settings.curve_divisions.bind(
+            setter=self.__create_from_curve.set_divisions,
+            getter=self.__create_from_curve.divisions,
         )
         settings.across.bind(
             setter=self.__mirror_joint.set_across,
@@ -1093,6 +1171,54 @@ class MainWindow(framework.ToolWindow[Settings]):
         )
         if not created:
             _logger.error("Could not divide between the specified nodes.")
+            return
+
+        cmds.select(*created, replace=True)
+
+    @dcc.undo
+    def apply_create_from_curve(self) -> None:
+        """Validates selection and creates joint chains from curves/isoparms."""
+        self.save_settings()
+
+        selection: list[str] = cmds.ls(selection=True, flatten=True, long=True)
+        if not selection:
+            _logger.error("Select at least one NURBS curve or isoparm.")
+            return
+
+        curve_candidates: list[str] = []
+        isoparms: list[str] = []
+        seen_isoparms: set[str] = set()
+
+        for item in selection:
+            if "." in item:
+                if (
+                    item not in seen_isoparms
+                    and _parse_isoparm(item) is not None
+                ):
+                    seen_isoparms.add(item)
+                    isoparms.append(item)
+            else:
+                curve_candidates.append(item)
+
+        curves: list[str] = (
+            _resolve_nurbs_curves(curve_candidates) if curve_candidates else []
+        )
+        if not curves and not isoparms:
+            _logger.error("No NURBS curves or isoparms found in selection.")
+            return
+
+        settings: Settings = self.tool_settings()
+        divisions: int = settings.curve_divisions.value()
+        created: list[str] = []
+
+        for curve in curves:
+            created.extend(create_joints_from_curve(curve, divisions))
+
+        for isoparm in isoparms:
+            created.extend(create_joints_from_isoparm(isoparm, divisions))
+
+        if not created:
+            _logger.error("Could not create joints from the selection.")
             return
 
         cmds.select(*created, replace=True)
@@ -2887,6 +3013,430 @@ def divide_joints(
             result.append(resolved[0])
 
     return result
+
+
+def _resolve_nurbs_curves(nodes: list[str]) -> list[str]:
+    """Resolves unique non-intermediate NURBS curve shape paths from nodes.
+
+    Args:
+        nodes (list[str]): Selected node names or DAG paths.
+
+    Returns:
+        list[str]: Unique full DAG paths of NURBS curve shapes.
+    """
+    curves: list[str] = []
+    seen: set[str] = set()
+
+    for node in cmds.ls(*nodes, long=True) or []:
+        if cmds.nodeType(node) == "nurbsCurve":
+            if (
+                not cmds.getAttr(f"{node}.intermediateObject")
+                and node not in seen
+            ):
+                seen.add(node)
+                curves.append(node)
+            continue
+
+        shapes: list[str] = (
+            cmds.listRelatives(
+                node,
+                shapes=True,
+                noIntermediate=True,
+                fullPath=True,
+                type="nurbsCurve",
+            )
+            or []
+        )
+        for shape in shapes:
+            if shape not in seen:
+                seen.add(shape)
+                curves.append(shape)
+
+    return curves
+
+
+def _initial_curve_up_vector(
+    curve_fn: OpenMaya.MFnNurbsCurve,
+    params: list[float],
+    aim_vec: OpenMaya.MVector,
+) -> OpenMaya.MVector:
+    """Finds a stable initial up vector for orienting a curve joint chain.
+
+    Prefers the first non-collinear curve normal along the sampled parameters,
+    falling back to world Y (or world X if nearly vertical).
+
+    Args:
+        curve_fn (OpenMaya.MFnNurbsCurve): Target NURBS curve function set.
+        params (list[float]): Sampled parameter values along the curve.
+        aim_vec (OpenMaya.MVector): Unit aim direction of the first segment.
+
+    Returns:
+        OpenMaya.MVector: World-space reference up vector.
+    """
+    for param in params:
+        try:
+            normal: OpenMaya.MVector = curve_fn.normal(
+                param, OpenMaya.MSpace.kWorld
+            )
+        except RuntimeError:
+            continue
+        if (
+            normal.length() >= 1e-6
+            and (aim_vec ^ normal.normal()).length() >= 1e-3
+        ):
+            return normal.normal()  # type: ignore
+
+    world_y: OpenMaya.MVector = OpenMaya.MVector(0.0, 1.0, 0.0)
+    if (aim_vec ^ world_y).length() >= 1e-3:
+        return world_y
+
+    return OpenMaya.MVector(1.0, 0.0, 0.0)
+
+
+def _sample_arc_length(
+    eval_point: Callable[[float], OpenMaya.MVector],
+    t_min: float,
+    t_max: float,
+    divisions: int,
+) -> tuple[list[OpenMaya.MVector], list[float]]:
+    """Samples evenly spaced world positions along a 1D parametric path.
+
+    Uses a dense world-space polyline lookup table so spacing remains uniform
+    even when the source transform has non-uniform scale or shear.
+
+    Args:
+        eval_point (Callable[[float], OpenMaya.MVector]): Callback returning a
+            world-space position for a parameter value.
+        t_min (float): Start parameter value.
+        t_max (float): End parameter value.
+        divisions (int): Number of equal arc-length segments (minimum 1).
+
+    Returns:
+        tuple[list[OpenMaya.MVector], list[float]]: Tuple of (world positions,
+            sampled parameters) of length divisions + 1.
+    """
+    span: float = t_max - t_min
+    if abs(span) <= 1e-6 or divisions < 1:
+        return [], []
+
+    lut_steps: int = max(divisions * 16, 256)
+    lut_params: list[float] = [
+        t_min + (span * (float(i) / float(lut_steps)))
+        for i in range(lut_steps + 1)
+    ]
+    lut_points: list[OpenMaya.MVector] = [eval_point(t) for t in lut_params]
+
+    cum_lengths: list[float] = [0.0]
+    for prev_pt, next_pt in pairwise(lut_points):
+        cum_lengths.append(cum_lengths[-1] + (next_pt - prev_pt).length())
+
+    total_length: float = cum_lengths[-1]
+    if total_length <= 1e-6:
+        return [], []
+
+    positions: list[OpenMaya.MVector] = [lut_points[0]]
+    params: list[float] = [t_min]
+    seg_idx: int = 0
+
+    for step in range(1, divisions):
+        target_len: float = total_length * (float(step) / float(divisions))
+        while seg_idx < lut_steps - 1 and cum_lengths[seg_idx + 1] < target_len:
+            seg_idx += 1
+
+        seg_start: float = cum_lengths[seg_idx]
+        seg_len: float = cum_lengths[seg_idx + 1] - seg_start
+        ratio: float = (
+            (target_len - seg_start) / seg_len if seg_len > 1e-9 else 0.0
+        )
+        t: float = lut_params[seg_idx] + (
+            (lut_params[seg_idx + 1] - lut_params[seg_idx]) * ratio
+        )
+        positions.append(eval_point(t))
+        params.append(t)
+
+    positions.append(lut_points[-1])
+    params.append(t_max)
+    return positions, params
+
+
+def _build_joint_chain(
+    positions: list[OpenMaya.MVector],
+    rotations: list[OpenMaya.MMatrix],
+) -> list[str]:
+    """Creates a parented joint chain from world positions and rotations.
+
+    The leaf joint inherits its parent's orientation with zeroed jointOrient.
+
+    Args:
+        positions (list[OpenMaya.MVector]): Ordered world-space positions.
+        rotations (list[OpenMaya.MMatrix]): World-space rotation matrices for
+            non-leaf joints.
+
+    Returns:
+        list[str]: Full DAG paths of the created joint chain from root to leaf.
+    """
+    cmds.select(clear=True)
+    created_uuids: list[str] = []
+    prev_parent: str | None = None
+
+    for idx, pos in enumerate(positions):
+        if prev_parent is not None:
+            joint: str = cmds.createNode(
+                "joint", parent=prev_parent, skipSelect=True
+            )
+        else:
+            joint = cmds.createNode("joint", skipSelect=True)
+
+        joint_long: str = cmds.ls(joint, long=True)[0]
+        _apply_world_position(joint_long, pos)
+
+        if idx < len(rotations):
+            _apply_world_rotation_to_orient(joint_long, rotations[idx])
+        else:
+            cmds.setAttr(f"{joint_long}.r", 0.0, 0.0, 0.0)
+            cmds.setAttr(f"{joint_long}.ra", 0.0, 0.0, 0.0)
+            cmds.setAttr(f"{joint_long}.jo", 0.0, 0.0, 0.0)
+
+        created_uuids.append(cmds.ls(joint_long, uuid=True)[0])
+        prev_parent = joint_long
+
+    result: list[str] = []
+    for uuid in created_uuids:
+        resolved: list[str] = cmds.ls(uuid, long=True) or []
+        if resolved:
+            result.append(resolved[0])
+
+    return result
+
+
+def _parse_isoparm(
+    item: str,
+) -> tuple[OpenMaya.MDagPath, bool, float, float, float] | None:
+    """Parses a NURBS surface isoparm component string.
+
+    Args:
+        item (str): Component path string (e.g., "nurbsPlane1.u[0.5]").
+
+    Returns:
+        tuple[OpenMaya.MDagPath, bool, float, float, float] | None: Tuple of
+            (surface_dag_path, is_u_fixed, fixed_param, range_start,
+            range_end), or None if item is not a valid NURBS surface isoparm.
+    """
+    if "." not in item:
+        return None
+
+    node_name, comp_part = item.split(".", 1)
+    match: re.Match[str] | None = _ISOPARM_PATTERN.match(comp_part)
+    if match is None:
+        return None
+
+    try:
+        dag_path: OpenMaya.MDagPath = dcc.node.to_dag_path(node_name)
+    except RuntimeError:
+        return None
+
+    if dag_path.node().hasFn(OpenMaya.MFn.kTransform):
+        try:
+            dag_path.extendToShape()
+        except RuntimeError:
+            return None
+
+    if not dag_path.node().hasFn(OpenMaya.MFn.kNurbsSurface):
+        return None
+
+    kind, arg1, arg2 = match.groups()
+    surface_fn: OpenMaya.MFnNurbsSurface = OpenMaya.MFnNurbsSurface(dag_path)
+    is_u_fixed: bool = kind == "u"
+    fixed_domain: tuple[float, float] = (
+        surface_fn.knotDomainInU if is_u_fixed else surface_fn.knotDomainInV
+    )
+    var_domain: tuple[float, float] = (
+        surface_fn.knotDomainInV if is_u_fixed else surface_fn.knotDomainInU
+    )
+
+    fixed_param: float = max(
+        fixed_domain[0],
+        min(_parse_range_midpoint(arg1), fixed_domain[1]),
+    )
+
+    if arg2 in (None, "*"):
+        range_start, range_end = var_domain
+    elif ":" in arg2:
+        start_str, end_str = arg2.split(":", 1)
+        range_start = max(var_domain[0], min(float(start_str), var_domain[1]))
+        range_end = max(var_domain[0], min(float(end_str), var_domain[1]))
+    else:
+        return None
+
+    if abs(range_end - range_start) <= 1e-6:
+        return None
+
+    return dag_path, is_u_fixed, fixed_param, range_start, range_end
+
+
+def create_joints_from_curve(
+    curve: str,
+    divisions: int = 4,
+    primary_axis: int = AXIS_X,
+    secondary_axis: int = AXIS_Y,
+) -> list[str]:
+    """Creates an evenly spaced joint chain along a NURBS curve.
+
+    Uses world-space arc-length sampling and parallel transport so joints
+    maintain uniform spacing and twist-free orientation even across S-curves.
+    The leaf joint inherits its parent's orientation.
+
+    Args:
+        curve (str): NURBS curve transform or shape DAG path.
+        divisions (int, optional): Number of equal segments along the curve
+            (minimum 1). Defaults to 4.
+        primary_axis (int, optional): Primary aim axis index.
+            Defaults to AXIS_X.
+        secondary_axis (int, optional): Secondary up axis index.
+            Defaults to AXIS_Y.
+
+    Returns:
+        list[str]: Full DAG paths of the created joint chain from root to leaf.
+    """
+    if divisions < 1:
+        return []
+
+    dag_path: OpenMaya.MDagPath = dcc.node.to_dag_path(curve)
+    if dag_path.node().hasFn(OpenMaya.MFn.kTransform):
+        try:
+            dag_path.extendToShape()
+        except RuntimeError:
+            return []
+
+    if not dag_path.node().hasFn(OpenMaya.MFn.kNurbsCurve):
+        return []
+
+    curve_fn: OpenMaya.MFnNurbsCurve = OpenMaya.MFnNurbsCurve(dag_path)
+    u_min, u_max = curve_fn.knotDomain
+    positions, params = _sample_arc_length(
+        lambda u: OpenMaya.MVector(
+            curve_fn.getPointAtParam(u, OpenMaya.MSpace.kWorld)
+        ),
+        u_min,
+        u_max,
+        divisions,
+    )
+    if len(positions) < 2:
+        return []
+
+    rotations: list[OpenMaya.MMatrix] = []
+    prev_aim: OpenMaya.MVector | None = None
+    prev_up: OpenMaya.MVector | None = None
+
+    for prev_pos, next_pos in pairwise(positions):
+        seg_vec: OpenMaya.MVector = next_pos - prev_pos
+        if seg_vec.length() < 1e-6:
+            rotations.append(rotations[-1] if rotations else OpenMaya.MMatrix())
+            continue
+
+        curr_aim: OpenMaya.MVector = seg_vec.normal()
+        if prev_aim is None or prev_up is None:
+            curr_up: OpenMaya.MVector = _initial_curve_up_vector(
+                curve_fn, params, curr_aim
+            )
+        else:
+            transport: OpenMaya.MQuaternion = prev_aim.rotateTo(curr_aim)
+            curr_up = prev_up.rotateBy(transport)
+
+        rot_mat: OpenMaya.MMatrix = _build_aim_matrix(
+            curr_aim, curr_up, primary_axis, secondary_axis
+        )
+        rotations.append(rot_mat)
+        prev_aim = curr_aim
+        prev_up = _matrix_axis(rot_mat, secondary_axis)
+
+    return _build_joint_chain(positions, rotations)
+
+
+def create_joints_from_isoparm(
+    isoparm: str,
+    divisions: int = 4,
+    primary_axis: int = AXIS_X,
+    secondary_axis: int = AXIS_Y,
+) -> list[str]:
+    """Creates an evenly spaced joint chain along a NURBS surface isoparm.
+
+    Uses world-space arc-length sampling and aligns each joint's secondary axis
+    to the surface normal, falling back to parallel transport where normals
+    are degenerate or collinear.
+
+    Args:
+        isoparm (str): NURBS surface isoparm component path
+            (e.g., "nurbsPlane1.u[0.5]").
+        divisions (int, optional): Number of equal segments along the isoparm
+            (minimum 1). Defaults to 4.
+        primary_axis (int, optional): Primary aim axis index.
+            Defaults to AXIS_X.
+        secondary_axis (int, optional): Secondary up axis index.
+            Defaults to AXIS_Y.
+
+    Returns:
+        list[str]: Full DAG paths of the created joint chain from root to leaf.
+    """
+    if divisions < 1:
+        return []
+
+    parsed = _parse_isoparm(isoparm)
+    if parsed is None:
+        return []
+
+    dag_path, is_u_fixed, fixed_param, range_start, range_end = parsed
+    surface_fn: OpenMaya.MFnNurbsSurface = OpenMaya.MFnNurbsSurface(dag_path)
+    inv_world: OpenMaya.MMatrix = dag_path.inclusiveMatrixInverse()
+
+    def _eval_point(t: float) -> OpenMaya.MVector:
+        u, v = (fixed_param, t) if is_u_fixed else (t, fixed_param)
+        return OpenMaya.MVector(
+            surface_fn.getPointAtParam(u, v, OpenMaya.MSpace.kWorld)
+        )
+
+    positions, params = _sample_arc_length(
+        _eval_point, range_start, range_end, divisions
+    )
+    if len(positions) < 2:
+        return []
+
+    rotations: list[OpenMaya.MMatrix] = []
+    prev_aim: OpenMaya.MVector | None = None
+    prev_up: OpenMaya.MVector | None = None
+
+    for idx, (prev_pos, next_pos) in enumerate(pairwise(positions)):
+        seg_vec: OpenMaya.MVector = next_pos - prev_pos
+        if seg_vec.length() < 1e-6:
+            rotations.append(rotations[-1] if rotations else OpenMaya.MMatrix())
+            continue
+
+        curr_aim: OpenMaya.MVector = seg_vec.normal()
+        mid_t: float = (params[idx] + params[idx + 1]) * 0.5
+        u, v = (fixed_param, mid_t) if is_u_fixed else (mid_t, fixed_param)
+        _, surf_normal, _ = _surface_frame_at_param(surface_fn, inv_world, u, v)
+
+        if (curr_aim ^ surf_normal).length() >= 1e-3:
+            curr_up: OpenMaya.MVector = surf_normal
+        elif prev_aim is not None and prev_up is not None:
+            transport: OpenMaya.MQuaternion = prev_aim.rotateTo(curr_aim)
+            curr_up = prev_up.rotateBy(transport)
+        else:
+            world_y: OpenMaya.MVector = OpenMaya.MVector(0.0, 1.0, 0.0)
+            curr_up = (
+                world_y
+                if (curr_aim ^ world_y).length() >= 1e-3
+                else OpenMaya.MVector(1.0, 0.0, 0.0)
+            )
+
+        rot_mat: OpenMaya.MMatrix = _build_aim_matrix(
+            curr_aim, curr_up, primary_axis, secondary_axis
+        )
+        rotations.append(rot_mat)
+        prev_aim = curr_aim
+        prev_up = _matrix_axis(rot_mat, secondary_axis)
+
+    return _build_joint_chain(positions, rotations)
 
 
 def main(unique_id: str = "") -> None:
