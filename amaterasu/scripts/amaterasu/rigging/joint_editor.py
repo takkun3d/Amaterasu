@@ -22,11 +22,12 @@
 from __future__ import annotations
 
 import math
+import re
 from collections.abc import Generator
 from contextlib import contextmanager
 from functools import partial
 from itertools import pairwise, product
-from typing import Any
+from typing import Any, NamedTuple
 
 from maya import cmds
 from maya.api import OpenMaya
@@ -61,6 +62,32 @@ TRANSFORM_ATTRS: tuple[str, ...] = (
 )
 JOINT_ORIENT_ATTRS: tuple[str, ...] = ("jo", "jox", "joy", "joz")
 
+PLACEMENT_CENTER: int = 0
+PLACEMENT_EACH: int = 1
+PLACEMENT_MODES: tuple[str, ...] = ("Center", "Each")
+ORIENTATION_WORLD: int = 0
+ORIENTATION_COMPONENT: int = 1
+ORIENTATION_MODES: tuple[str, ...] = ("World", "Component")
+_PARAM_COMP_PATTERN: re.Pattern[str] = re.compile(
+    r"^(u|v|uv|sf|ep)\[([^\]]+)\](?:\[([^\]]+)\])?$"
+)
+
+
+class _ComponentSample(NamedTuple):
+    """Sampled world-space position and orientation vectors for a target.
+
+    Attributes:
+        position (OpenMaya.MVector): World-space position of the sample.
+        aim_vec (OpenMaya.MVector): Primary axis direction vector.
+        up_vec (OpenMaya.MVector): Secondary axis reference vector.
+        is_surface (bool): True if sampled from a mesh or NURBS surface.
+    """
+
+    position: OpenMaya.MVector
+    aim_vec: OpenMaya.MVector
+    up_vec: OpenMaya.MVector
+    is_surface: bool
+
 
 class Settings(framework.ToolSettings):
     """Settings for the Joint Editor tool.
@@ -68,6 +95,10 @@ class Settings(framework.ToolSettings):
     Attributes:
         window_geo (framework.Variant[str]): The saved window geometry.
         current_tab (framework.Variant[int]): The index of the active tab.
+        create_placement (framework.Variant[int]): Placement mode for creating
+            joints from selection (0: Center, 1: Each).
+        create_orientation (framework.Variant[int]): Orientation mode for
+            creating joints from selection (0: World, 1: Component).
         across (framework.Variant[int]): The mirror plane index
             (0: XY, 1: YZ, 2: XZ).
         function (framework.Variant[int]): The mirror function index
@@ -80,21 +111,30 @@ class Settings(framework.ToolSettings):
 
     window_geo: framework.Variant[str] = framework.Variant("")
     current_tab: framework.Variant[int] = framework.Variant(0)
+    create_placement: framework.Variant[int] = framework.Variant(0)
+    create_orientation: framework.Variant[int] = framework.Variant(1)
     across: framework.Variant[int] = framework.Variant(1)
     function: framework.Variant[int] = framework.Variant(0)
     search: framework.Variant[str] = framework.Variant("_L_")
     replace: framework.Variant[str] = framework.Variant("_R_")
 
 
-class CreateJointWidget(QtWidgets.QWidget):
-    """Placeholder widget for joint creation controls pending redesign."""
+class CreateFromSelectionWidget(QtWidgets.QWidget):
+    """Widget for creating joints from selected components or objects.
+
+    Attributes:
+        apply_requested (QtCore.Signal): Emitted when the create button is
+            clicked.
+    """
+
+    apply_requested: QtCore.Signal = QtCore.Signal()
 
     def __init__(
         self,
         parent: QtWidgets.QWidget | None = None,
         flag: QtCore.Qt.WindowType = QtCore.Qt.WindowType.Widget,
     ) -> None:
-        """Initializes the create joint placeholder widget.
+        """Initializes the create from selection widget.
 
         Args:
             parent (QtWidgets.QWidget | None, optional): The parent widget.
@@ -104,8 +144,58 @@ class CreateJointWidget(QtWidgets.QWidget):
         """
         super().__init__(parent, flag)
 
-        layout: QtWidgets.QVBoxLayout = QtWidgets.QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
+        main_layout: QtWidgets.QVBoxLayout = QtWidgets.QVBoxLayout(self)
+        main_layout.setContentsMargins(0, 0, 0, 0)
+
+        form_layout: widgets.FormLayout = widgets.FormLayout(self)
+        form_layout.setContentsMargins(0, 0, 0, 0)
+        main_layout.addLayout(form_layout)
+
+        self.__placement: QtWidgets.QComboBox = QtWidgets.QComboBox(self)
+        self.__placement.addItems(PLACEMENT_MODES)
+        form_layout.addRow(widgets.FormLabel("Placement"), self.__placement)
+
+        self.__orientation: QtWidgets.QComboBox = QtWidgets.QComboBox(self)
+        self.__orientation.addItems(ORIENTATION_MODES)
+        form_layout.addRow(widgets.FormLabel("Orientation"), self.__orientation)
+
+        button: QtWidgets.QPushButton = QtWidgets.QPushButton(
+            "Create from Selection", self
+        )
+        button.clicked.connect(self.apply_requested.emit)
+        main_layout.addWidget(button)
+
+    def placement(self) -> int:
+        """Returns the selected placement mode index.
+
+        Returns:
+            int: The placement mode index (0: Center, 1: Each).
+        """
+        return self.__placement.currentIndex()
+
+    def set_placement(self, value: int) -> None:
+        """Sets the placement mode index.
+
+        Args:
+            value (int): The placement mode index to select.
+        """
+        self.__placement.setCurrentIndex(value)
+
+    def orientation(self) -> int:
+        """Returns the selected orientation mode index.
+
+        Returns:
+            int: The orientation mode index (0: World, 1: Component).
+        """
+        return self.__orientation.currentIndex()
+
+    def set_orientation(self, value: int) -> None:
+        """Sets the orientation mode index.
+
+        Args:
+            value (int): The orientation mode index to select.
+        """
+        self.__orientation.setCurrentIndex(value)
 
 
 class MirrorJointWidget(QtWidgets.QWidget):
@@ -594,7 +684,7 @@ class MainWindow(framework.ToolWindow[Settings]):
 
         self.__utilities: UtilitiesWidget
         self.__tab_widget: QtWidgets.QTabWidget
-        self.__create_joint: CreateJointWidget
+        self.__create_from_selection: CreateFromSelectionWidget
         self.__mirror_joint: MirrorJointWidget
 
     def _create_tab_page(
@@ -636,13 +726,16 @@ class MainWindow(framework.ToolWindow[Settings]):
         self.__tab_widget = QtWidgets.QTabWidget(parent)
         layout.addWidget(self.__tab_widget)
 
-        self.__create_joint = CreateJointWidget(parent)
+        self.__create_from_selection = CreateFromSelectionWidget(parent)
+        self.__create_from_selection.apply_requested.connect(
+            self.apply_create_from_selection
+        )
 
         self.__mirror_joint = MirrorJointWidget(parent)
         self.__mirror_joint.apply_requested.connect(self.apply_mirror)
 
         self.__tab_widget.addTab(
-            self._create_tab_page(self.__create_joint),
+            self._create_tab_page(self.__create_from_selection),
             "Create",
         )
         self.__tab_widget.addTab(
@@ -661,6 +754,14 @@ class MainWindow(framework.ToolWindow[Settings]):
             setter=self.__tab_widget.setCurrentIndex,
             getter=self.__tab_widget.currentIndex,
         )
+        settings.create_placement.bind(
+            setter=self.__create_from_selection.set_placement,
+            getter=self.__create_from_selection.placement,
+        )
+        settings.create_orientation.bind(
+            setter=self.__create_from_selection.set_orientation,
+            getter=self.__create_from_selection.orientation,
+        )
         settings.across.bind(
             setter=self.__mirror_joint.set_across,
             getter=self.__mirror_joint.across,
@@ -677,6 +778,30 @@ class MainWindow(framework.ToolWindow[Settings]):
             setter=self.__mirror_joint.set_replace,
             getter=self.__mirror_joint.replace,
         )
+
+    @dcc.undo
+    def apply_create_from_selection(self) -> None:
+        """Validates selection and creates joints on selected items."""
+        self.save_settings()
+
+        selection: list[str] = cmds.ls(selection=True, flatten=True, long=True)
+        if not selection:
+            _logger.error("Select components or objects to create joints.")
+            return
+
+        settings: Settings = self.tool_settings()
+        created: list[str] = create_joints_from_selection(
+            selection,
+            each=settings.create_placement.value() == PLACEMENT_EACH,
+            align=settings.create_orientation.value() == ORIENTATION_COMPONENT,
+        )
+        if not created:
+            _logger.error(
+                "No supported components or objects found in selection."
+            )
+            return
+
+        cmds.select(*created, replace=True)
 
     @dcc.undo
     def apply_mirror(self) -> None:
@@ -749,9 +874,10 @@ def _matrix_axis(matrix: OpenMaya.MMatrix, axis: int) -> OpenMaya.MVector:
         OpenMaya.MVector: Normalized basis vector for the given axis.
     """
     offset: int = axis * 4
-    return OpenMaya.MVector(
+    result: OpenMaya.MVector = OpenMaya.MVector(
         matrix[offset], matrix[offset + 1], matrix[offset + 2]
-    ).normal()  # type: ignore
+    ).normal()
+    return result
 
 
 def _build_aim_matrix(
@@ -1401,6 +1527,940 @@ def safe_set_attr(plug: str, value: Any) -> None:
     finally:
         if is_locked:
             cmds.setAttr(plug, lock=True)
+
+
+def _transform_normal(
+    normal: OpenMaya.MVector,
+    inv_world_matrix: OpenMaya.MMatrix,
+) -> OpenMaya.MVector:
+    """Transforms an object-space normal to world space via (M^-1)^T.
+
+    Using the inverse-transpose matrix preserves perpendicularity to the
+    surface even when the mesh transform has non-uniform scale or shear.
+
+    Args:
+        normal (OpenMaya.MVector): Object-space normal vector.
+        inv_world_matrix (OpenMaya.MMatrix): Inverse world matrix of the
+            geometry shape (dag_path.inclusiveMatrixInverse()).
+
+    Returns:
+        OpenMaya.MVector: World-space normal vector (unnormalized).
+    """
+    return OpenMaya.MVector(
+        normal.x * inv_world_matrix[0]
+        + normal.y * inv_world_matrix[1]
+        + normal.z * inv_world_matrix[2],
+        normal.x * inv_world_matrix[4]
+        + normal.y * inv_world_matrix[5]
+        + normal.z * inv_world_matrix[6],
+        normal.x * inv_world_matrix[8]
+        + normal.y * inv_world_matrix[9]
+        + normal.z * inv_world_matrix[10],
+    )
+
+
+def _canonicalize_vector(vec: OpenMaya.MVector) -> OpenMaya.MVector:
+    """Flips a vector so its dominant component is positive.
+
+    Args:
+        vec (OpenMaya.MVector): Input vector.
+
+    Returns:
+        OpenMaya.MVector: Vector with a deterministic sign.
+    """
+    components: tuple[float, float, float] = (vec.x, vec.y, vec.z)
+    dominant: float = max(components, key=abs)
+    return -vec if dominant < 0.0 else vec
+
+
+def _jacobi_eigen_3x3(
+    matrix: list[list[float]],
+) -> list[tuple[float, OpenMaya.MVector]]:
+    """Computes eigenvalues and eigenvectors of a 3x3 symmetric matrix.
+
+    Args:
+        matrix (list[list[float]]): A 3x3 symmetric matrix.
+
+    Returns:
+        list[tuple[float, OpenMaya.MVector]]: Pairs of (eigenvalue, unit
+            eigenvector) sorted in descending order of eigenvalue.
+    """
+    a: list[list[float]] = [row[:] for row in matrix]
+    v: list[list[float]] = [
+        [1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.0, 0.0, 1.0],
+    ]
+
+    for _ in range(30):
+        p: int = 0
+        q: int = 1
+        max_off: float = abs(a[0][1])
+        for i, j in ((0, 2), (1, 2)):
+            val: float = abs(a[i][j])
+            if val > max_off:
+                max_off = val
+                p, q = i, j
+
+        if max_off < 1e-10:
+            break
+
+        diff: float = a[q][q] - a[p][p]
+        if abs(a[p][q]) < 1e-15 * abs(diff):
+            t: float = a[p][q] / diff
+        else:
+            phi: float = diff / (2.0 * a[p][q])
+            t = 1.0 / (abs(phi) + math.sqrt(phi * phi + 1.0))
+            if phi < 0.0:
+                t = -t
+
+        c: float = 1.0 / math.sqrt(1.0 + t * t)
+        s: float = t * c
+
+        a_pq: float = a[p][q]
+        a[p][p] -= t * a_pq
+        a[q][q] += t * a_pq
+        a[p][q] = 0.0
+        a[q][p] = 0.0
+
+        r: int = 3 - p - q
+        a_rp: float = a[r][p]
+        a_rq: float = a[r][q]
+        a[r][p] = c * a_rp - s * a_rq
+        a[p][r] = a[r][p]
+        a[r][q] = s * a_rp + c * a_rq
+        a[q][r] = a[r][q]
+
+        for k in range(3):
+            v_kp: float = v[k][p]
+            v_kq: float = v[k][q]
+            v[k][p] = c * v_kp - s * v_kq
+            v[k][q] = s * v_kp + c * v_kq
+
+    pairs: list[tuple[float, OpenMaya.MVector]] = [
+        (a[i][i], OpenMaya.MVector(v[0][i], v[1][i], v[2][i]).normal())
+        for i in range(3)
+    ]
+    pairs.sort(key=lambda item: item[0], reverse=True)
+    return pairs
+
+
+def _pca_frame(
+    positions: list[OpenMaya.MVector],
+) -> list[tuple[float, OpenMaya.MVector]]:
+    """Computes principal axes of a 3D point cloud via covariance PCA.
+
+    Args:
+        positions (list[OpenMaya.MVector]): World-space sample positions.
+
+    Returns:
+        list[tuple[float, OpenMaya.MVector]]: Eigenvalue and unit eigenvector
+            pairs sorted from largest to smallest variance.
+    """
+    count: int = len(positions)
+    center: OpenMaya.MVector = OpenMaya.MVector(0.0, 0.0, 0.0)
+    for pos in positions:
+        center += pos
+    center /= float(count)
+
+    cov: list[list[float]] = [
+        [0.0, 0.0, 0.0],
+        [0.0, 0.0, 0.0],
+        [0.0, 0.0, 0.0],
+    ]
+    for pos in positions:
+        d: OpenMaya.MVector = pos - center
+        cov[0][0] += d.x * d.x
+        cov[0][1] += d.x * d.y
+        cov[0][2] += d.x * d.z
+        cov[1][1] += d.y * d.y
+        cov[1][2] += d.y * d.z
+        cov[2][2] += d.z * d.z
+
+    inv_n: float = 1.0 / float(count)
+    for i in range(3):
+        for j in range(i, 3):
+            cov[i][j] *= inv_n
+            cov[j][i] = cov[i][j]
+
+    return _jacobi_eigen_3x3(cov)
+
+
+def _curve_normal(
+    curve_fn: OpenMaya.MFnNurbsCurve,
+    param: float,
+) -> OpenMaya.MVector:
+    """Returns the curve normal at a parameter with a safe fallback.
+
+    Args:
+        curve_fn (OpenMaya.MFnNurbsCurve): Target NURBS curve function set.
+        param (float): Parameter value along the curve.
+
+    Returns:
+        OpenMaya.MVector: Curve normal vector, or world Y if curvature is zero.
+    """
+    try:
+        normal: OpenMaya.MVector = curve_fn.normal(
+            param, OpenMaya.MSpace.kWorld
+        )
+        if normal.length() >= 1e-6:
+            return normal.normal()  # type: ignore
+    except RuntimeError:
+        pass
+
+    return OpenMaya.MVector(0.0, 1.0, 0.0)
+
+
+def _mesh_vertex_tangent(
+    mesh_fn: OpenMaya.MFnMesh,
+    vtx_id: int,
+    face_ids: Any,
+    pos: OpenMaya.MVector,
+    normal: OpenMaya.MVector,
+    connected_verts: Any,
+    has_uvs: bool,
+) -> OpenMaya.MVector:
+    """Computes a world-space tangent vector at a mesh vertex.
+
+    Uses averaged UV tangents when available, falling back to a connected
+    edge direction when UVs are missing or degenerate.
+
+    Args:
+        mesh_fn (OpenMaya.MFnMesh): Source mesh function set.
+        vtx_id (int): Vertex index.
+        face_ids (Any): Iterable of adjacent face indices.
+        pos (OpenMaya.MVector): World-space vertex position.
+        normal (OpenMaya.MVector): World-space vertex normal.
+        connected_verts (Any): Iterable of connected vertex indices.
+        has_uvs (bool): Whether the mesh has UV coordinates.
+
+    Returns:
+        OpenMaya.MVector: World-space tangent vector.
+    """
+    if has_uvs:
+        tangent_sum: OpenMaya.MVector = OpenMaya.MVector(0.0, 0.0, 0.0)
+        for face_id in face_ids:
+            try:
+                tan: OpenMaya.MVector = mesh_fn.getFaceVertexTangent(
+                    face_id, vtx_id, OpenMaya.MSpace.kWorld
+                )
+            except RuntimeError:
+                continue
+            if tan.length() >= 1e-6:
+                tangent_sum += tan.normal()
+        if tangent_sum.length() >= 1e-6:
+            return tangent_sum.normal()  # type: ignore
+
+    norm_unit: OpenMaya.MVector = normal.normal()
+    for other_id in connected_verts:
+        other_pos: OpenMaya.MVector = OpenMaya.MVector(
+            mesh_fn.getPoint(other_id, OpenMaya.MSpace.kWorld)
+        )
+        edge_vec: OpenMaya.MVector = other_pos - pos
+        if edge_vec.length() < 1e-6:
+            continue
+        if (norm_unit ^ edge_vec.normal()).length() >= 1e-4:
+            return edge_vec.normal()  # type: ignore
+
+    return OpenMaya.MVector(0.0, 1.0, 0.0)
+
+
+def _sample_mesh_vertices(
+    dag_path: OpenMaya.MDagPath,
+    component: OpenMaya.MObject,
+) -> list[_ComponentSample]:
+    """Samples positions and normal/tangent frames for mesh vertices.
+
+    Args:
+        dag_path (OpenMaya.MDagPath): Mesh shape DAG path.
+        component (OpenMaya.MObject): Mesh vertex component object.
+
+    Returns:
+        list[_ComponentSample]: Sampled vertex frames.
+    """
+    mesh_fn: OpenMaya.MFnMesh = OpenMaya.MFnMesh(dag_path)
+    inv_world: OpenMaya.MMatrix = dag_path.inclusiveMatrixInverse()
+    has_uvs: bool = mesh_fn.numUVs() > 0
+    samples: list[_ComponentSample] = []
+
+    it: OpenMaya.MItMeshVertex = OpenMaya.MItMeshVertex(dag_path, component)
+    while not it.isDone():
+        vtx_id: int = it.index()
+        pos: OpenMaya.MVector = OpenMaya.MVector(
+            it.position(OpenMaya.MSpace.kWorld)
+        )
+        normal_obj: OpenMaya.MVector = mesh_fn.getVertexNormal(
+            vtx_id, False, OpenMaya.MSpace.kObject
+        )
+        normal: OpenMaya.MVector = _transform_normal(normal_obj, inv_world)
+        if normal.length() < 1e-6:
+            normal = OpenMaya.MVector(0.0, 1.0, 0.0)
+        else:
+            normal = normal.normal()
+
+        tangent: OpenMaya.MVector = _mesh_vertex_tangent(
+            mesh_fn,
+            vtx_id,
+            it.getConnectedFaces(),
+            pos,
+            normal,
+            it.getConnectedVertices(),
+            has_uvs,
+        )
+        samples.append(
+            _ComponentSample(
+                position=pos,
+                aim_vec=normal,
+                up_vec=tangent,
+                is_surface=True,
+            )
+        )
+        it.next()
+
+    return samples
+
+
+def _sample_mesh_edges(
+    dag_path: OpenMaya.MDagPath,
+    component: OpenMaya.MObject,
+) -> list[_ComponentSample]:
+    """Samples midpoints and normal/edge-tangent frames for mesh edges.
+
+    Args:
+        dag_path (OpenMaya.MDagPath): Mesh shape DAG path.
+        component (OpenMaya.MObject): Mesh edge component object.
+
+    Returns:
+        list[_ComponentSample]: Sampled edge frames.
+    """
+    mesh_fn: OpenMaya.MFnMesh = OpenMaya.MFnMesh(dag_path)
+    inv_world: OpenMaya.MMatrix = dag_path.inclusiveMatrixInverse()
+    samples: list[_ComponentSample] = []
+
+    it: OpenMaya.MItMeshEdge = OpenMaya.MItMeshEdge(dag_path, component)
+    while not it.isDone():
+        p0: OpenMaya.MVector = OpenMaya.MVector(
+            it.point(0, OpenMaya.MSpace.kWorld)
+        )
+        p1: OpenMaya.MVector = OpenMaya.MVector(
+            it.point(1, OpenMaya.MSpace.kWorld)
+        )
+        pos: OpenMaya.MVector = (p0 + p1) * 0.5
+        tangent: OpenMaya.MVector = p1 - p0
+        if tangent.length() < 1e-6:
+            tangent = OpenMaya.MVector(0.0, 1.0, 0.0)
+        else:
+            tangent = tangent.normal()
+
+        normal_sum: OpenMaya.MVector = OpenMaya.MVector(0.0, 0.0, 0.0)
+        for face_id in it.getConnectedFaces():
+            face_norm_obj: OpenMaya.MVector = mesh_fn.getPolygonNormal(
+                face_id, OpenMaya.MSpace.kObject
+            )
+            face_norm: OpenMaya.MVector = _transform_normal(
+                face_norm_obj, inv_world
+            )
+            if face_norm.length() >= 1e-6:
+                normal_sum += face_norm.normal()
+
+        if normal_sum.length() < 1e-6:
+            normal_sum = OpenMaya.MVector(0.0, 1.0, 0.0)
+        else:
+            normal_sum = normal_sum.normal()
+
+        samples.append(
+            _ComponentSample(
+                position=pos,
+                aim_vec=normal_sum,
+                up_vec=tangent,
+                is_surface=True,
+            )
+        )
+        it.next()
+
+    return samples
+
+
+def _sample_mesh_faces(
+    dag_path: OpenMaya.MDagPath,
+    component: OpenMaya.MObject,
+) -> list[_ComponentSample]:
+    """Samples centers and normal/tangent frames for mesh faces.
+
+    Args:
+        dag_path (OpenMaya.MDagPath): Mesh shape DAG path.
+        component (OpenMaya.MObject): Mesh polygon component object.
+
+    Returns:
+        list[_ComponentSample]: Sampled face frames.
+    """
+    mesh_fn: OpenMaya.MFnMesh = OpenMaya.MFnMesh(dag_path)
+    inv_world: OpenMaya.MMatrix = dag_path.inclusiveMatrixInverse()
+    has_uvs: bool = mesh_fn.numUVs() > 0
+    samples: list[_ComponentSample] = []
+
+    it: OpenMaya.MItMeshPolygon = OpenMaya.MItMeshPolygon(dag_path, component)
+    while not it.isDone():
+        face_id: int = it.index()
+        pos: OpenMaya.MVector = OpenMaya.MVector(
+            it.center(OpenMaya.MSpace.kWorld)
+        )
+        normal_obj: OpenMaya.MVector = mesh_fn.getPolygonNormal(
+            face_id, OpenMaya.MSpace.kObject
+        )
+        normal: OpenMaya.MVector = _transform_normal(normal_obj, inv_world)
+        if normal.length() < 1e-6:
+            normal = OpenMaya.MVector(0.0, 1.0, 0.0)
+        else:
+            normal = normal.normal()
+
+        tangent: OpenMaya.MVector = OpenMaya.MVector(0.0, 0.0, 0.0)
+        if has_uvs:
+            for vtx_id in it.getVertices():
+                try:
+                    tan: OpenMaya.MVector = mesh_fn.getFaceVertexTangent(
+                        face_id, vtx_id, OpenMaya.MSpace.kWorld
+                    )
+                except RuntimeError:
+                    continue
+                if tan.length() >= 1e-6:
+                    tangent += tan.normal()
+
+        if tangent.length() < 1e-6:
+            pts: OpenMaya.MPointArray = it.getPoints(OpenMaya.MSpace.kWorld)
+            pt_count: int = len(pts)
+            for idx in range(pt_count):
+                edge_vec: OpenMaya.MVector = OpenMaya.MVector(
+                    pts[(idx + 1) % pt_count] - pts[idx]
+                )
+                if edge_vec.length() < 1e-6:
+                    continue
+                if (normal ^ edge_vec.normal()).length() >= 1e-4:
+                    tangent = edge_vec.normal()
+                    break
+            else:
+                tangent = OpenMaya.MVector(0.0, 1.0, 0.0)
+        else:
+            tangent = tangent.normal()
+
+        samples.append(
+            _ComponentSample(
+                position=pos,
+                aim_vec=normal,
+                up_vec=tangent,
+                is_surface=True,
+            )
+        )
+        it.next()
+
+    return samples
+
+
+def _sample_curve_cvs(
+    dag_path: OpenMaya.MDagPath,
+    component: OpenMaya.MObject,
+) -> list[_ComponentSample]:
+    """Samples positions and tangent/normal frames for NURBS curve CVs.
+
+    Args:
+        dag_path (OpenMaya.MDagPath): NURBS curve shape DAG path.
+        component (OpenMaya.MObject): Curve CV component object.
+
+    Returns:
+        list[_ComponentSample]: Sampled CV frames.
+    """
+    curve_fn: OpenMaya.MFnNurbsCurve = OpenMaya.MFnNurbsCurve(dag_path)
+    samples: list[_ComponentSample] = []
+
+    it: OpenMaya.MItCurveCV = OpenMaya.MItCurveCV(dag_path, component)
+    while not it.isDone():
+        pt: OpenMaya.MPoint = it.position(OpenMaya.MSpace.kWorld)
+        _, param = curve_fn.closestPoint(pt, space=OpenMaya.MSpace.kWorld)
+        tangent: OpenMaya.MVector = curve_fn.tangent(
+            param, OpenMaya.MSpace.kWorld
+        )
+        if tangent.length() < 1e-6:
+            tangent = OpenMaya.MVector(1.0, 0.0, 0.0)
+        else:
+            tangent = tangent.normal()
+
+        normal: OpenMaya.MVector = _curve_normal(curve_fn, param)
+        samples.append(
+            _ComponentSample(
+                position=OpenMaya.MVector(pt),
+                aim_vec=tangent,
+                up_vec=normal,
+                is_surface=False,
+            )
+        )
+        it.next()
+
+    return samples
+
+
+def _parse_range_midpoint(token: str) -> float:
+    """Parses a numeric value or colon-delimited range into its midpoint.
+
+    Args:
+        token (str): Numeric string or range (e.g., "0.5" or "0.0:1.0").
+
+    Returns:
+        float: The parsed value or range midpoint.
+    """
+    if ":" in token:
+        start_str, end_str = token.split(":", 1)
+        return (float(start_str) + float(end_str)) * 0.5
+    return float(token)
+
+
+def _surface_span_ranges(
+    knots: Any,
+    domain: tuple[float, float],
+) -> list[tuple[float, float]]:
+    """Extracts non-zero-length parameter spans within a NURBS knot domain.
+
+    Args:
+        knots (Any): Knot sequence from knotsInU() or knotsInV().
+        domain (tuple[float, float]): (min_param, max_param) knot domain.
+
+    Returns:
+        list[tuple[float, float]]: Ordered (start, end) parameter spans.
+    """
+    min_k, max_k = domain
+    return [
+        (float(k0), float(k1))
+        for k0, k1 in pairwise(knots)
+        if k1 - k0 > 1e-6 and k0 >= min_k - 1e-6 and k1 <= max_k + 1e-6
+    ]
+
+
+def _surface_frame_at_param(
+    surface_fn: OpenMaya.MFnNurbsSurface,
+    inv_world: OpenMaya.MMatrix,
+    u: float,
+    v: float,
+    prefer_v_tangent: bool = False,
+) -> tuple[OpenMaya.MVector, OpenMaya.MVector, OpenMaya.MVector]:
+    """Evaluates world position, normal, and tangent on a NURBS surface.
+
+    Args:
+        surface_fn (OpenMaya.MFnNurbsSurface): Target NURBS surface function
+            set.
+        inv_world (OpenMaya.MMatrix): Inverse world matrix of the shape.
+        u (float): U parameter value.
+        v (float): V parameter value.
+        prefer_v_tangent (bool, optional): If True, prefers the V tangent over
+            the U tangent for the secondary axis. Defaults to False.
+
+    Returns:
+        tuple[OpenMaya.MVector, OpenMaya.MVector, OpenMaya.MVector]:
+            (position, normal, tangent) vectors in world space.
+    """
+    pt: OpenMaya.MPoint = surface_fn.getPointAtParam(
+        u, v, OpenMaya.MSpace.kWorld
+    )
+    pos: OpenMaya.MVector = OpenMaya.MVector(pt)
+
+    tan_u: OpenMaya.MVector
+    tan_v: OpenMaya.MVector
+    try:
+        tan_u, tan_v = surface_fn.tangents(u, v, OpenMaya.MSpace.kWorld)
+    except RuntimeError:
+        tan_u = OpenMaya.MVector(1.0, 0.0, 0.0)
+        tan_v = OpenMaya.MVector(0.0, 0.0, 1.0)
+
+    normal: OpenMaya.MVector = OpenMaya.MVector(0.0, 0.0, 0.0)
+    try:
+        normal_obj: OpenMaya.MVector = surface_fn.normal(
+            u, v, OpenMaya.MSpace.kObject
+        )
+        normal = _transform_normal(normal_obj, inv_world)
+    except RuntimeError:
+        pass
+
+    if normal.length() < 1e-6:
+        cross_norm: OpenMaya.MVector = tan_u ^ tan_v
+        normal = (
+            cross_norm.normal()
+            if cross_norm.length() >= 1e-6
+            else OpenMaya.MVector(0.0, 1.0, 0.0)
+        )
+    else:
+        normal = normal.normal()
+
+    first_tan, second_tan = (
+        (tan_v, tan_u) if prefer_v_tangent else (tan_u, tan_v)
+    )
+    if first_tan.length() >= 1e-6:
+        tangent: OpenMaya.MVector = first_tan.normal()
+    elif second_tan.length() >= 1e-6:
+        tangent = second_tan.normal()
+    else:
+        tangent = OpenMaya.MVector(0.0, 1.0, 0.0)
+
+    return pos, normal, tangent
+
+
+def _sample_surface_cvs(
+    dag_path: OpenMaya.MDagPath,
+    component: OpenMaya.MObject,
+) -> list[_ComponentSample]:
+    """Samples positions and normal/tangent frames for NURBS surface CVs.
+
+    Args:
+        dag_path (OpenMaya.MDagPath): NURBS surface shape DAG path.
+        component (OpenMaya.MObject): Surface CV component object.
+
+    Returns:
+        list[_ComponentSample]: Sampled CV frames.
+    """
+    surface_fn: OpenMaya.MFnNurbsSurface = OpenMaya.MFnNurbsSurface(dag_path)
+    inv_world: OpenMaya.MMatrix = dag_path.inclusiveMatrixInverse()
+    samples: list[_ComponentSample] = []
+
+    it: OpenMaya.MItSurfaceCV = OpenMaya.MItSurfaceCV(dag_path, component)
+    while not it.isDone():
+        while not it.isRowDone():
+            pt: OpenMaya.MPoint = it.position(OpenMaya.MSpace.kWorld)
+            _, u, v = surface_fn.closestPoint(pt, space=OpenMaya.MSpace.kWorld)
+            _, normal, tangent = _surface_frame_at_param(
+                surface_fn, inv_world, u, v
+            )
+            samples.append(
+                _ComponentSample(
+                    position=OpenMaya.MVector(pt),
+                    aim_vec=normal,
+                    up_vec=tangent,
+                    is_surface=True,
+                )
+            )
+            it.next()
+        it.nextRow()
+
+    return samples
+
+
+def _sample_param_component(item: str) -> _ComponentSample | None:
+    """Samples parametric curve or NURBS surface components from a path string.
+
+    Supports curve points (.u[]), edit points (.ep[]), surface points
+    (.uv[][]), isoparms (.u[] / .v[]), and surface patches (.sf[][]).
+
+    Args:
+        item (str): Component path string (e.g., "nurbsPlane1.uv[0.5][0.5]").
+
+    Returns:
+        _ComponentSample | None: Sampled frame, or None if unsupported.
+    """
+    node_name, comp_part = item.split(".", 1)
+    match: re.Match[str] | None = _PARAM_COMP_PATTERN.match(comp_part)
+    if match is None:
+        return None
+
+    kind, arg1, arg2 = match.groups()
+    dag_path: OpenMaya.MDagPath = dcc.node.to_dag_path(node_name)
+    if dag_path.node().hasFn(OpenMaya.MFn.kTransform):
+        try:
+            dag_path.extendToShape()
+        except RuntimeError:
+            return None
+
+    if dag_path.node().hasFn(OpenMaya.MFn.kNurbsCurve):
+        curve_fn: OpenMaya.MFnNurbsCurve = OpenMaya.MFnNurbsCurve(dag_path)
+        if kind == "u":
+            param: float = _parse_range_midpoint(arg1)
+            pt: OpenMaya.MPoint = curve_fn.getPointAtParam(
+                param, OpenMaya.MSpace.kWorld
+            )
+            pos: OpenMaya.MVector = OpenMaya.MVector(pt)
+        elif kind == "ep":
+            coords: list[float] = cmds.pointPosition(item, world=True)
+            pt = OpenMaya.MPoint(coords[0], coords[1], coords[2])
+            _, param = curve_fn.closestPoint(pt, space=OpenMaya.MSpace.kWorld)
+            pos = OpenMaya.MVector(pt)
+        else:
+            return None
+
+        tangent: OpenMaya.MVector = curve_fn.tangent(
+            param, OpenMaya.MSpace.kWorld
+        )
+        if tangent.length() < 1e-6:
+            tangent = OpenMaya.MVector(1.0, 0.0, 0.0)
+        else:
+            tangent = tangent.normal()
+
+        return _ComponentSample(
+            position=pos,
+            aim_vec=tangent,
+            up_vec=_curve_normal(curve_fn, param),
+            is_surface=False,
+        )
+
+    if dag_path.node().hasFn(OpenMaya.MFn.kNurbsSurface):
+        surface_fn: OpenMaya.MFnNurbsSurface = OpenMaya.MFnNurbsSurface(
+            dag_path
+        )
+        inv_world: OpenMaya.MMatrix = dag_path.inclusiveMatrixInverse()
+        u_domain: tuple[float, float] = surface_fn.knotDomainInU
+        v_domain: tuple[float, float] = surface_fn.knotDomainInV
+        prefer_v: bool = False
+
+        if kind == "uv" and arg2 is not None:
+            u: float = _parse_range_midpoint(arg1)
+            v: float = _parse_range_midpoint(arg2)
+        elif kind == "u":
+            u = _parse_range_midpoint(arg1)
+            v = (
+                _parse_range_midpoint(arg2)
+                if arg2 is not None
+                else (v_domain[0] + v_domain[1]) * 0.5
+            )
+            prefer_v = True
+        elif kind == "v":
+            v = _parse_range_midpoint(arg1)
+            u = (
+                _parse_range_midpoint(arg2)
+                if arg2 is not None
+                else (u_domain[0] + u_domain[1]) * 0.5
+            )
+        elif kind == "sf" and arg2 is not None:
+            u_spans: list[tuple[float, float]] = _surface_span_ranges(
+                surface_fn.knotsInU(), u_domain
+            )
+            v_spans: list[tuple[float, float]] = _surface_span_ranges(
+                surface_fn.knotsInV(), v_domain
+            )
+            if not u_spans or not v_spans:
+                return None
+            u_idx: int = max(
+                0, min(int(_parse_range_midpoint(arg1)), len(u_spans) - 1)
+            )
+            v_idx: int = max(
+                0, min(int(_parse_range_midpoint(arg2)), len(v_spans) - 1)
+            )
+            u = (u_spans[u_idx][0] + u_spans[u_idx][1]) * 0.5
+            v = (v_spans[v_idx][0] + v_spans[v_idx][1]) * 0.5
+        else:
+            return None
+
+        pos, normal, tangent = _surface_frame_at_param(
+            surface_fn, inv_world, u, v, prefer_v_tangent=prefer_v
+        )
+        return _ComponentSample(
+            position=pos,
+            aim_vec=normal,
+            up_vec=tangent,
+            is_surface=True,
+        )
+
+    return None
+
+
+def _collect_component_samples(
+    targets: list[str],
+) -> list[_ComponentSample]:
+    """Collects world-space position and orientation samples from targets.
+
+    Supports polygon vertices, edges, faces, NURBS curve CVs/EPs/curve points,
+    NURBS surface CVs/surface points/isoparms/patches, and transform nodes.
+
+    Args:
+        targets (list[str]): Component or object path strings.
+
+    Returns:
+        list[_ComponentSample]: Sampled frames for all supported targets.
+    """
+    samples: list[_ComponentSample] = []
+    param_items: list[str] = []
+    sel_list: OpenMaya.MSelectionList = OpenMaya.MSelectionList()
+
+    for item in targets:
+        if "." in item and _PARAM_COMP_PATTERN.match(item.split(".", 1)[1]):
+            param_items.append(item)
+        else:
+            try:
+                sel_list.add(item)
+            except RuntimeError:
+                continue
+
+    for idx in range(sel_list.length()):
+        try:
+            dag_path, component = sel_list.getComponent(idx)
+        except TypeError:
+            continue
+
+        if component.isNull():
+            if not dag_path.node().hasFn(OpenMaya.MFn.kTransform):
+                continue
+            world_mat: OpenMaya.MMatrix = dag_path.inclusiveMatrix()
+            rot_mat: OpenMaya.MMatrix = _rotation_matrix(world_mat)
+            samples.append(
+                _ComponentSample(
+                    position=OpenMaya.MVector(
+                        world_mat[12], world_mat[13], world_mat[14]
+                    ),
+                    aim_vec=_matrix_axis(rot_mat, AXIS_X),
+                    up_vec=_matrix_axis(rot_mat, AXIS_Y),
+                    is_surface=False,
+                )
+            )
+            continue
+
+        if dag_path.node().hasFn(OpenMaya.MFn.kTransform):
+            try:
+                dag_path.extendToShape()
+            except RuntimeError:
+                continue
+
+        api_type: int = component.apiType()
+        if api_type == OpenMaya.MFn.kMeshVertComponent:
+            samples.extend(_sample_mesh_vertices(dag_path, component))
+        elif api_type == OpenMaya.MFn.kMeshEdgeComponent:
+            samples.extend(_sample_mesh_edges(dag_path, component))
+        elif api_type == OpenMaya.MFn.kMeshPolygonComponent:
+            samples.extend(_sample_mesh_faces(dag_path, component))
+        elif api_type == OpenMaya.MFn.kCurveCVComponent:
+            samples.extend(_sample_curve_cvs(dag_path, component))
+        elif api_type == OpenMaya.MFn.kSurfaceCVComponent:
+            samples.extend(_sample_surface_cvs(dag_path, component))
+
+    for item in param_items:
+        sample: _ComponentSample | None = _sample_param_component(item)
+        if sample is not None:
+            samples.append(sample)
+
+    return samples
+
+
+def _resolve_center_orientation(
+    samples: list[_ComponentSample],
+) -> OpenMaya.MMatrix:
+    """Computes a representative world rotation matrix for grouped samples.
+
+    For planar closed mesh loops (such as limb rings where radial normals lie
+    in the loop plane), aligns the primary axis to the loop plane normal via
+    PCA. Otherwise averages the sampled aim and up directions.
+
+    Args:
+        samples (list[_ComponentSample]): Non-empty list of component samples.
+
+    Returns:
+        OpenMaya.MMatrix: World-space orthonormal rotation matrix.
+    """
+    if len(samples) == 1:
+        return _build_aim_matrix(samples[0].aim_vec, samples[0].up_vec)
+
+    aim_avg: OpenMaya.MVector = OpenMaya.MVector(0.0, 0.0, 0.0)
+    up_avg: OpenMaya.MVector = OpenMaya.MVector(0.0, 0.0, 0.0)
+    for sample in samples:
+        if sample.aim_vec.length() >= 1e-6:
+            aim_avg += sample.aim_vec.normal()
+        if sample.up_vec.length() >= 1e-6:
+            up_avg += sample.up_vec.normal()
+
+    count_f: float = float(len(samples))
+    aim_avg /= count_f
+    up_avg /= count_f
+
+    if len(samples) >= 3:
+        eigen_pairs: list[tuple[float, OpenMaya.MVector]] = _pca_frame(
+            [sample.position for sample in samples]
+        )
+        l0, v0 = eigen_pairs[0]
+        l1, v1 = eigen_pairs[1]
+        l2, v2 = eigen_pairs[2]
+
+        is_planar: bool = l1 > 1e-6 and l2 < l1 * 0.25
+        if all(sample.is_surface for sample in samples) and is_planar:
+            mean_axial: float = (
+                sum(
+                    abs(sample.aim_vec.normal() * v2)  # type: ignore
+                    for sample in samples
+                )
+                / count_f
+            )
+            if mean_axial < 0.35:
+                return _build_aim_matrix(
+                    _canonicalize_vector(v2),
+                    _canonicalize_vector(v0),
+                )
+
+        if aim_avg.length() < 1e-4:
+            if is_planar:
+                return _build_aim_matrix(
+                    _canonicalize_vector(v2),
+                    _canonicalize_vector(v0),
+                )
+            if l0 > 1e-6:
+                return _build_aim_matrix(
+                    _canonicalize_vector(v0),
+                    _canonicalize_vector(v1),
+                )
+            return OpenMaya.MMatrix()
+
+        if up_avg.length() < 1e-4 and l0 > 1e-6:
+            up_avg = _canonicalize_vector(v0)
+
+    if aim_avg.length() < 1e-4:
+        return OpenMaya.MMatrix()
+
+    if up_avg.length() < 1e-4:
+        up_avg = OpenMaya.MVector(0.0, 1.0, 0.0)
+
+    return _build_aim_matrix(aim_avg, up_avg)
+
+
+def create_joints_from_selection(
+    targets: list[str],
+    each: bool = False,
+    align: bool = True,
+) -> list[str]:
+    """Creates joints at selected components or transforms.
+
+    Args:
+        targets (list[str]): Component or transform DAG paths.
+        each (bool, optional): If True, creates one joint per target item;
+            if False, creates a single joint at the centroid. Defaults to False.
+        align (bool, optional): If True, orients joints to match the target
+            component or loop frame; if False, uses world orientation.
+            Defaults to True.
+
+    Returns:
+        list[str]: Names of the newly created joints.
+    """
+    samples: list[_ComponentSample] = _collect_component_samples(targets)
+    if not samples:
+        return []
+
+    placements: list[tuple[OpenMaya.MVector, OpenMaya.MMatrix | None]] = []
+    if each:
+        for sample in samples:
+            rot_mat: OpenMaya.MMatrix | None = (
+                _build_aim_matrix(sample.aim_vec, sample.up_vec)
+                if align
+                else None
+            )
+            placements.append((sample.position, rot_mat))
+    else:
+        center: OpenMaya.MVector = OpenMaya.MVector(0.0, 0.0, 0.0)
+        for sample in samples:
+            center += sample.position
+        center /= float(len(samples))
+
+        rot_mat = _resolve_center_orientation(samples) if align else None
+        placements.append((center, rot_mat))
+
+    # Clear selection so newly created joints are not auto-parented
+    cmds.select(clear=True)
+    created: list[str] = []
+    for pos, rot_mat in placements:
+        joint: str = cmds.createNode("joint", skipSelect=True)
+        cmds.setAttr(f"{joint}.t", pos.x, pos.y, pos.z)
+        if rot_mat is not None:
+            _apply_world_rotation_to_orient(joint, rot_mat)
+        created.append(joint)
+
+    return created
 
 
 def main(unique_id: str = "") -> None:
