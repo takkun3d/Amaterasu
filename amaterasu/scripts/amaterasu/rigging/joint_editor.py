@@ -80,6 +80,12 @@ _ISOPARM_PATTERN: re.Pattern[str] = re.compile(
     r"^(u|v)\[([^\]]+)\](?:\[([^\]]+)\])?$"
 )
 
+DRAW_STYLE_BONE: int = 0
+DRAW_STYLE_BOX: int = 1
+DRAW_STYLE_NONE: int = 2
+DRAW_STYLE_JOINT: int = 3
+DRAW_STYLES: tuple[str, ...] = ("Bone", "Multi-child as Box", "None", "Joint")
+
 
 class _ComponentSample(NamedTuple):
     """Sampled world-space position and orientation vectors for a target.
@@ -116,6 +122,8 @@ class Settings(framework.ToolSettings):
         radius (framework.Variant[float]): Display radius to apply to joints.
         segment_scale_compensate (framework.Variant[bool]): Whether to enable
             segmentScaleCompensate on target joints.
+        draw_style (framework.Variant[int]): Display drawStyle mode to apply
+            to joints (0: Bone, 1: Multi-child as Box, 2: None, 3: Joint).
         across (framework.Variant[int]): The mirror plane index
             (0: XY, 1: YZ, 2: XZ).
         function (framework.Variant[int]): The mirror function index
@@ -135,6 +143,7 @@ class Settings(framework.ToolSettings):
     curve_divisions: framework.Variant[int] = framework.Variant(4)
     radius: framework.Variant[float] = framework.Variant(1.0)
     segment_scale_compensate: framework.Variant[bool] = framework.Variant(False)
+    draw_style: framework.Variant[int] = framework.Variant(DRAW_STYLE_BONE)
     across: framework.Variant[int] = framework.Variant(1)
     function: framework.Variant[int] = framework.Variant(0)
     search: framework.Variant[str] = framework.Variant("_L_")
@@ -508,6 +517,66 @@ class SegmentScaleWidget(QtWidgets.QWidget):
             value (bool): True to check, False to uncheck.
         """
         self.__enabled.setChecked(value)
+
+
+class DrawStyleWidget(QtWidgets.QWidget):
+    """Widget for setting the drawStyle attribute on target joints.
+
+    Attributes:
+        apply_requested (QtCore.Signal): Emitted when the set draw style
+            button is clicked.
+    """
+
+    apply_requested: QtCore.Signal = QtCore.Signal()
+
+    def __init__(
+        self,
+        parent: QtWidgets.QWidget | None = None,
+        flag: QtCore.Qt.WindowType = QtCore.Qt.WindowType.Widget,
+    ) -> None:
+        """Initializes the draw style widget.
+
+        Args:
+            parent (QtWidgets.QWidget | None, optional): The parent widget.
+                Defaults to None.
+            flag (QtCore.Qt.WindowType, optional): The Qt window flags.
+                Defaults to Widget.
+        """
+        super().__init__(parent, flag)
+
+        main_layout: QtWidgets.QVBoxLayout = QtWidgets.QVBoxLayout(self)
+        main_layout.setContentsMargins(0, 0, 0, 0)
+
+        form_layout: widgets.FormLayout = widgets.FormLayout(self)
+        form_layout.setContentsMargins(0, 0, 0, 0)
+        main_layout.addLayout(form_layout)
+
+        self.__draw_style: QtWidgets.QComboBox = QtWidgets.QComboBox(self)
+        self.__draw_style.addItems(DRAW_STYLES)
+        form_layout.addRow(widgets.FormLabel("Draw Style"), self.__draw_style)
+
+        button: QtWidgets.QPushButton = QtWidgets.QPushButton(
+            "Set Draw Style", self
+        )
+        button.clicked.connect(self.apply_requested.emit)
+        main_layout.addWidget(button)
+
+    def draw_style(self) -> int:
+        """Returns the selected drawStyle enum index.
+
+        Returns:
+            int: The drawStyle index (0: Bone, 1: Multi-child as Box,
+                2: None, 3: Joint).
+        """
+        return self.__draw_style.currentIndex()
+
+    def set_draw_style(self, value: int) -> None:
+        """Sets the drawStyle enum index.
+
+        Args:
+            value (int): The drawStyle index to select.
+        """
+        self.__draw_style.setCurrentIndex(value)
 
 
 class MirrorJointWidget(QtWidgets.QWidget):
@@ -1084,6 +1153,7 @@ class MainWindow(framework.ToolWindow[Settings]):
         self.__create_from_curve: CreateFromCurveWidget
         self.__set_radius: SetRadiusWidget
         self.__segment_scale: SegmentScaleWidget
+        self.__draw_style: DrawStyleWidget
         self.__mirror_joint: MirrorJointWidget
 
     def _create_tab_page(
@@ -1146,6 +1216,9 @@ class MainWindow(framework.ToolWindow[Settings]):
             self.apply_segment_scale_compensate
         )
 
+        self.__draw_style = DrawStyleWidget(parent)
+        self.__draw_style.apply_requested.connect(self.apply_draw_style)
+
         self.__mirror_joint = MirrorJointWidget(parent)
         self.__mirror_joint.apply_requested.connect(self.apply_mirror)
 
@@ -1161,6 +1234,7 @@ class MainWindow(framework.ToolWindow[Settings]):
             self._create_tab_page(
                 self.__set_radius,
                 self.__segment_scale,
+                self.__draw_style,
             ),
             "Edit",
         )
@@ -1207,6 +1281,10 @@ class MainWindow(framework.ToolWindow[Settings]):
         settings.segment_scale_compensate.bind(
             setter=self.__segment_scale.set_enabled,
             getter=self.__segment_scale.is_enabled,
+        )
+        settings.draw_style.bind(
+            setter=self.__draw_style.set_draw_style,
+            getter=self.__draw_style.draw_style,
         )
         settings.across.bind(
             setter=self.__mirror_joint.set_across,
@@ -1464,6 +1542,23 @@ class MainWindow(framework.ToolWindow[Settings]):
             joints,
             enabled=settings.segment_scale_compensate.value(),
         )
+
+    @dcc.undo
+    def apply_draw_style(self) -> None:
+        """Applies the configured drawStyle to selected or all joints."""
+        self.save_settings()
+
+        selection: list[str] = cmds.ls(selection=True, long=True)
+        joints: list[str] = resolve_target_joints(
+            selection or None,
+            include_hierarchy=False,
+        )
+        if not joints:
+            _logger.warning("No joints found.")
+            return
+
+        settings: Settings = self.tool_settings()
+        set_joint_draw_style(joints, settings.draw_style.value())
 
     @dcc.undo
     def apply_mirror(self) -> None:
@@ -4082,6 +4177,24 @@ def set_segment_scale_compensate(
             src_plug, dst_plug
         ):
             cmds.connectAttr(src_plug, dst_plug, force=True)
+
+
+def set_joint_draw_style(joints: list[str], draw_style: int) -> None:
+    """Sets the drawStyle attribute on the given joints.
+
+    Args:
+        joints (list[str]): Target joint names or DAG paths.
+        draw_style (int): Draw style enum index (0: Bone,
+            1: Multi-child as Box, 2: None, 3: Joint).
+
+    Raises:
+        ValueError: If draw_style is not a valid drawStyle enum index.
+    """
+    if not 0 <= draw_style < len(DRAW_STYLES):
+        raise ValueError(f"Invalid drawStyle index: {draw_style}")
+
+    for joint in joints:
+        safe_set_attr(f"{joint}.drawStyle", draw_style)
 
 
 def main(unique_id: str = "") -> None:
