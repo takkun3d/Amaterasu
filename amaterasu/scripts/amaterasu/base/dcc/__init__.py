@@ -31,6 +31,7 @@ from amaterasu.base.dcc import (
     animation,
     asset,
     attribute,
+    component,
     curve,
     instance,
     mesh,
@@ -44,6 +45,7 @@ from amaterasu.base.dcc import (
     shape,
     skin,
     space,
+    surface,
     viewport,
 )
 from amaterasu.base.dcc.decorators import undo
@@ -63,6 +65,7 @@ __all__: list[str] = [
     "animation",
     "asset",
     "attribute",
+    "component",
     "curve",
     "find_control",
     "find_layout",
@@ -83,6 +86,7 @@ __all__: list[str] = [
     "show_attribute_editor",
     "skin",
     "space",
+    "surface",
     "undo",
     "viewport",
 ]
