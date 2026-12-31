@@ -27,68 +27,71 @@ and decoupled from direct DCC API calls.
 """
 
 from __future__ import annotations
+
 from amaterasu.base.dcc.attribute.connection import (
     break_transform_connections,
     promote_attribute,
 )
-from amaterasu.base.dcc.attribute.user_defined import (
-    add_integer,
-    add_float,
-    add_string,
-    add_boolean,
-    add_enum,
-    add_vector,
-    add_color,
-    add_separator,
-    delete_user_defined,
+from amaterasu.base.dcc.attribute.lock import (
+    TRANSFORM_ATTRS,
+    lock,
+    lock_all_attributes,
+    lock_and_hide,
+    safe_set_attr,
+    set_locked,
+    unlock,
+    unlock_and_show,
+    unlocked_attributes,
 )
 from amaterasu.base.dcc.attribute.query import (
-    is_default_value,
     get_default_value,
     get_range,
-)
-from amaterasu.base.dcc.attribute.lock import (
-    lock,
-    unlock,
-    lock_and_hide,
-    unlock_and_show,
-    lock_all_attributes,
+    is_default_value,
 )
 from amaterasu.base.dcc.attribute.sort import reorder_user_attributes
 from amaterasu.base.dcc.attribute.transfer import (
     TransferBuffer,
-    extract_transfer_buffers,
     apply_transfer_buffer,
+    extract_transfer_buffers,
+)
+from amaterasu.base.dcc.attribute.user_defined import (
+    add_boolean,
+    add_color,
+    add_enum,
+    add_float,
+    add_integer,
+    add_separator,
+    add_string,
+    add_vector,
+    delete_user_defined,
 )
 
 __all__: list[str] = [
-    # connection
-    "break_transform_connections",
-    "promote_attribute",
-    # user_defined
-    "add_integer",
-    "add_float",
-    "add_string",
+    "TRANSFORM_ATTRS",
+    "TransferBuffer",
     "add_boolean",
-    "add_enum",
-    "add_vector",
     "add_color",
+    "add_enum",
+    "add_float",
+    "add_integer",
     "add_separator",
+    "add_string",
+    "add_vector",
+    "apply_transfer_buffer",
+    "break_transform_connections",
     "delete_user_defined",
-    # query
-    "is_default_value",
+    "extract_transfer_buffers",
     "get_default_value",
     "get_range",
-    # lock
+    "is_default_value",
     "lock",
-    "unlock",
-    "lock_and_hide",
-    "unlock_and_show",
     "lock_all_attributes",
-    # sort
+    "lock_and_hide",
+    "promote_attribute",
     "reorder_user_attributes",
-    # transfer
-    "TransferBuffer",
-    "extract_transfer_buffers",
-    "apply_transfer_buffer",
+    "safe_set_attr",
+    "set_locked",
+    "unlock",
+    "unlock_and_show",
+    "unlocked_attributes",
 ]

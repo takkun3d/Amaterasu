@@ -23,10 +23,8 @@ from __future__ import annotations
 
 import math
 import re
-from collections.abc import Generator
-from contextlib import contextmanager
 from functools import partial
-from itertools import pairwise, product
+from itertools import pairwise
 from typing import Any, NamedTuple
 
 from maya import cmds
@@ -45,13 +43,6 @@ ICON_SIZE: QtCore.QSize = QtCore.QSize(24, 24)
 MIRROR_PLANES: tuple[str, ...] = ("XY", "YZ", "XZ")
 MIRROR_PLANE_FLAGS: tuple[str, ...] = ("mirrorXY", "mirrorYZ", "mirrorXZ")
 MIRROR_FUNCTIONS: tuple[str, ...] = ("Behavior", "Orientation")
-TRANSFORM_ATTRS: tuple[str, ...] = (
-    *(
-        f"{attr}{axis}"
-        for attr, axis in product(("t", "r", "s"), ("", "x", "y", "z"))
-    ),
-    "v",
-)
 JOINT_ORIENT_ATTRS: tuple[str, ...] = ("jo", "jox", "joy", "joz")
 
 PLACEMENT_CENTER: int = 0
@@ -1030,7 +1021,9 @@ class UtilitiesWidget(QtWidgets.QWidget):
             _logger.error("Select at least one joint to lock.")
             return
 
-        set_attributes_locked(joints, TRANSFORM_ATTRS, True, keyable=False)
+        dcc.attribute.set_locked(
+            joints, dcc.attribute.TRANSFORM_ATTRS, True, keyable=False
+        )
 
     @dcc.undo
     def unlock_transform(self) -> None:
@@ -1040,7 +1033,9 @@ class UtilitiesWidget(QtWidgets.QWidget):
             _logger.error("Select at least one joint to unlock.")
             return
 
-        set_attributes_locked(joints, TRANSFORM_ATTRS, False, keyable=True)
+        dcc.attribute.set_locked(
+            joints, dcc.attribute.TRANSFORM_ATTRS, False, keyable=True
+        )
 
     @dcc.undo
     def lock_joint_orient(self) -> None:
@@ -1050,7 +1045,9 @@ class UtilitiesWidget(QtWidgets.QWidget):
             _logger.error("Select at least one joint to lock.")
             return
 
-        set_attributes_locked(joints, JOINT_ORIENT_ATTRS, True, keyable=False)
+        dcc.attribute.set_locked(
+            joints, JOINT_ORIENT_ATTRS, True, keyable=False
+        )
 
     @dcc.undo
     def unlock_joint_orient(self) -> None:
@@ -1060,7 +1057,9 @@ class UtilitiesWidget(QtWidgets.QWidget):
             _logger.error("Select at least one joint to unlock.")
             return
 
-        set_attributes_locked(joints, JOINT_ORIENT_ATTRS, False, keyable=False)
+        dcc.attribute.set_locked(
+            joints, JOINT_ORIENT_ATTRS, False, keyable=False
+        )
 
     @dcc.undo
     def lock_and_hide(self) -> None:
@@ -1070,10 +1069,14 @@ class UtilitiesWidget(QtWidgets.QWidget):
             _logger.error("Select at least one joint to lock and hide.")
             return
 
-        set_attributes_locked(joints, TRANSFORM_ATTRS, True, keyable=False)
-        set_attributes_locked(joints, JOINT_ORIENT_ATTRS, True, keyable=False)
+        dcc.attribute.set_locked(
+            joints, dcc.attribute.TRANSFORM_ATTRS, True, keyable=False
+        )
+        dcc.attribute.set_locked(
+            joints, JOINT_ORIENT_ATTRS, True, keyable=False
+        )
         for joint in joints:
-            safe_set_attr(f"{joint}.v", False)
+            dcc.attribute.safe_set_attr(f"{joint}.v", False)
 
     @dcc.undo
     def unlock_and_show(self) -> None:
@@ -1083,10 +1086,14 @@ class UtilitiesWidget(QtWidgets.QWidget):
             _logger.error("Select at least one joint to unlock and show.")
             return
 
-        set_attributes_locked(joints, TRANSFORM_ATTRS, False, keyable=True)
-        set_attributes_locked(joints, JOINT_ORIENT_ATTRS, False, keyable=False)
+        dcc.attribute.set_locked(
+            joints, dcc.attribute.TRANSFORM_ATTRS, False, keyable=True
+        )
+        dcc.attribute.set_locked(
+            joints, JOINT_ORIENT_ATTRS, False, keyable=False
+        )
         for joint in joints:
-            safe_set_attr(f"{joint}.v", True)
+            dcc.attribute.safe_set_attr(f"{joint}.v", True)
 
     @dcc.undo
     def straighten_joint_chain(self) -> None:
@@ -1126,7 +1133,7 @@ class UtilitiesWidget(QtWidgets.QWidget):
     #         return
 
     #     for joint in joints:
-    #         safe_set_attr(f"{joint}.radius", 1.0)
+    #         dcc.attribute.safe_set_attr(f"{joint}.radius", 1.0)
 
     @dcc.undo
     def remove_color(self) -> None:
@@ -1138,7 +1145,7 @@ class UtilitiesWidget(QtWidgets.QWidget):
             return
 
         for joint in joints:
-            safe_set_attr(f"{joint}.useObjectColor", 0)
+            dcc.attribute.safe_set_attr(f"{joint}.useObjectColor", 0)
 
     @dcc.undo
     def set_display_local_axis(self, visible: bool) -> None:
@@ -1156,7 +1163,7 @@ class UtilitiesWidget(QtWidgets.QWidget):
             _logger.warning("No joints found.")
             return
 
-        set_display_local_axis(joints, visible)
+        dcc.node.set_display_local_axis(visible, joints, force=True)
 
     @dcc.undo
     def select_end_joints(self) -> None:
@@ -1746,23 +1753,6 @@ class MainWindow(framework.ToolWindow[Settings]):
 # Functions (TODO: Move reusable helpers to amaterasu.base.dcc)
 #
 # ==============================================================================
-def _iter_by_uuid(nodes: list[str]) -> Generator[str, None, None]:
-    """Yields current full DAG paths for nodes tracked by UUID.
-
-    Args:
-        nodes (list[str]): Node names or DAG paths to iterate over.
-
-    Yields:
-        Generator[str, None, None]: Resolved full DAG path for each existing
-            node.
-    """
-    uuids: list[str] = [
-        cmds.ls(node, uuid=True)[0] for node in nodes if cmds.objExists(node)
-    ]
-    for uuid in uuids:
-        resolved: list[str] = cmds.ls(uuid, long=True) or []
-        if resolved:
-            yield resolved[0]
 
 
 def _apply_world_rotation_to_orient(
@@ -1814,10 +1804,13 @@ def _rotate_joints_around_local_axis(
         math.radians(degree), axis_vec
     ).asMatrix()
 
-    for joint in _iter_by_uuid(joints):
+    for joint in dcc.node.iter_by_uuid(joints):
         curr_world_rot: OpenMaya.MMatrix = dcc.space.get_world_rotation(joint)
         target_world_rot: OpenMaya.MMatrix = delta_mat * curr_world_rot
-        with _unparented_children(joint), _unlocked_attributes([joint]):
+        with (
+            dcc.node.unparented_children(joint),
+            dcc.attribute.unlocked_attributes([joint]),
+        ):
             _apply_world_rotation_to_orient(joint, target_world_rot)
 
 
@@ -1846,106 +1839,6 @@ def _find_joint_chain(start_joint: str, end_joint: str) -> list[str]:
 
     chain.reverse()
     return chain
-
-
-@contextmanager
-def _unlocked_attributes(nodes: list[str]) -> Generator[None, None, None]:
-    """Temporarily unlocks all locked attributes on the given nodes.
-
-    Nodes are tracked by UUID so attributes are safely restored even if DAG
-    paths change within the context.
-
-    Args:
-        nodes (list[str]): Node names or DAG paths to unlock.
-
-    Yields:
-        Generator[None, None, None]: Control back to the wrapped block.
-    """
-    locked_map: list[tuple[str, list[str]]] = []
-    for node in nodes:
-        if not cmds.objExists(node):
-            continue
-        locked: list[str] = cmds.listAttr(node, locked=True) or []
-        if not locked:
-            continue
-        uuid: str = cmds.ls(node, uuid=True)[0]
-        locked_map.append((uuid, locked))
-        for attr in locked:
-            cmds.setAttr(f"{node}.{attr}", lock=False)
-
-    try:
-        yield
-    finally:
-        for uuid, attrs in locked_map:
-            resolved: list[str] = cmds.ls(uuid, long=True) or []
-            if not resolved:
-                continue
-            node_path: str = resolved[0]
-            for attr in attrs:
-                plug: str = f"{node_path}.{attr}"
-                if cmds.objExists(plug):
-                    cmds.setAttr(plug, lock=True)
-
-
-@contextmanager
-def _unparented_children(node: str) -> Generator[list[str], None, None]:
-    """Temporarily moves direct child transforms into a temporary world group.
-
-    Using an empty temporary transform at the world origin prevents Maya from
-    auto-renaming children when identically named nodes exist under the world.
-    Children are tracked by UUID and re-parented after the context exits,
-    preserving their original attribute lock states.
-
-    Args:
-        node (str): The parent DAG node path.
-
-    Yields:
-        Generator[list[str], None, None]: Current full paths of the detached
-            children.
-    """
-    children: list[str] = (
-        cmds.listRelatives(node, children=True, fullPath=True, type="transform")
-        or []
-    )
-    if not children:
-        yield []
-        return
-
-    node_uuid: str = cmds.ls(node, uuid=True)[0]
-    child_uuids: list[str] = [
-        cmds.ls(child, uuid=True)[0] for child in children
-    ]
-    temp_grp: str = cmds.createNode(
-        "transform",
-        name="__amaterasu_unparent_temp__#",
-        skipSelect=True,
-    )
-    temp_grp_uuid: str = cmds.ls(temp_grp, uuid=True)[0]
-
-    try:
-        with _unlocked_attributes(children):
-            detached: list[str] = []
-            for child_uuid in child_uuids:
-                curr: str = cmds.ls(child_uuid, long=True)[0]
-                cmds.parent(curr, temp_grp)
-                detached.append(cmds.ls(child_uuid, long=True)[0])
-
-            try:
-                yield detached
-            finally:
-                parent_paths: list[str] = cmds.ls(node_uuid, long=True) or []
-                if parent_paths:
-                    parent_path: str = parent_paths[0]
-                    for child_uuid in child_uuids:
-                        child_paths: list[str] = (
-                            cmds.ls(child_uuid, long=True) or []
-                        )
-                        if child_paths:
-                            cmds.parent(child_paths[0], parent_path)
-    finally:
-        temp_paths: list[str] = cmds.ls(temp_grp_uuid, long=True) or []
-        if temp_paths and not cmds.listRelatives(temp_paths[0], children=True):
-            cmds.delete(temp_paths[0])
 
 
 def resolve_target_joints(
@@ -2006,8 +1899,8 @@ def aim_at_child(
         secondary_axis (int, optional): Secondary up axis index.
             Defaults to dcc.space.AXIS_Y.
     """
-    for joint in _iter_by_uuid(joints):
-        with _unparented_children(joint) as children:
+    for joint in dcc.node.iter_by_uuid(joints):
+        with dcc.node.unparented_children(joint) as children:
             if not children:
                 continue
 
@@ -2027,7 +1920,7 @@ def aim_at_child(
                 aim_vec, up_vec, primary_axis, secondary_axis
             )
 
-            with _unlocked_attributes([joint]):
+            with dcc.attribute.unlocked_attributes([joint]):
                 _apply_world_rotation_to_orient(joint, target_world_rot)
 
 
@@ -2060,14 +1953,17 @@ def set_same_as_parent(joints: list[str]) -> None:
     Args:
         joints (list[str]): Target joint names or DAG paths.
     """
-    for joint in _iter_by_uuid(joints):
+    for joint in dcc.node.iter_by_uuid(joints):
         parent: list[str] = (
             cmds.listRelatives(joint, parent=True, fullPath=True) or []
         )
         if not parent:
             continue
 
-        with _unparented_children(joint), _unlocked_attributes([joint]):
+        with (
+            dcc.node.unparented_children(joint),
+            dcc.attribute.unlocked_attributes([joint]),
+        ):
             cmds.setAttr(f"{joint}.r", 0.0, 0.0, 0.0)
             cmds.setAttr(f"{joint}.ra", 0.0, 0.0, 0.0)
             cmds.setAttr(f"{joint}.jo", 0.0, 0.0, 0.0)
@@ -2124,7 +2020,7 @@ def mirror_joint(
         "searchReplace": (search, replace),
     }
 
-    with _unlocked_attributes([joint, *descendants]):
+    with dcc.attribute.unlocked_attributes([joint, *descendants]):
         return cmds.mirrorJoint(joint, **kwargs) or []
 
 
@@ -2188,8 +2084,8 @@ def straighten_joint_chain(
                 chain[1:-1], target_positions, strict=True
             ):
                 with (
-                    _unparented_children(joint),
-                    _unlocked_attributes([joint]),
+                    dcc.node.unparented_children(joint),
+                    dcc.attribute.unlocked_attributes([joint]),
                 ):
                     dcc.space.set_world_position(joint, target_pos)
 
@@ -2202,7 +2098,10 @@ def straighten_joint_chain(
             span_vec, up_vec, primary_axis, secondary_axis
         )
         for joint in chain[:-1]:
-            with _unparented_children(joint), _unlocked_attributes([joint]):
+            with (
+                dcc.node.unparented_children(joint),
+                dcc.attribute.unlocked_attributes([joint]),
+            ):
                 _apply_world_rotation_to_orient(joint, target_world_rot)
 
         end_jnt: str = chain[-1]
@@ -2225,7 +2124,7 @@ def fix_segment_scale_compensate(joints: list[str]) -> None:
         joints (list[str]): Target joint names or DAG paths.
     """
     for joint in joints:
-        safe_set_attr(f"{joint}.ssc", False)
+        dcc.attribute.safe_set_attr(f"{joint}.ssc", False)
 
         parents: list[str] = (
             cmds.listRelatives(joint, parent=True, fullPath=True) or []
@@ -2265,50 +2164,6 @@ def find_end_joints(nodes: list[str] | None = None) -> list[str]:
             end_joints.append(joint)
 
     return end_joints
-
-
-def set_attributes_locked(
-    nodes: list[str],
-    attrs: tuple[str, ...],
-    locked: bool,
-    keyable: bool | None = None,
-) -> None:
-    """Sets lock and optional keyable states for attributes on given nodes.
-
-    Args:
-        nodes (list[str]): Target node names or DAG paths.
-        attrs (tuple[str, ...]): Attribute names to modify.
-        locked (bool): True to lock attributes, False to unlock.
-        keyable (bool | None, optional): Keyable state to apply, or None to
-            leave unchanged. Defaults to None.
-    """
-    kwargs: dict[str, Any] = {"lock": locked}
-    if keyable is not None:
-        kwargs["keyable"] = keyable
-
-    for node in nodes:
-        for attr in attrs:
-            plug: str = f"{node}.{attr}"
-            if cmds.objExists(plug):
-                cmds.setAttr(plug, **kwargs)
-
-
-def safe_set_attr(plug: str, value: Any) -> None:
-    """Safely sets a plug value even if the plug is currently locked.
-
-    Args:
-        plug (str): Full attribute plug path (e.g., "joint1.v").
-        value (Any): Value to assign to the plug.
-    """
-    is_locked: bool = bool(cmds.getAttr(plug, lock=True))
-    if is_locked:
-        cmds.setAttr(plug, lock=False)
-
-    try:
-        cmds.setAttr(plug, value)
-    finally:
-        if is_locked:
-            cmds.setAttr(plug, lock=True)
 
 
 def _curve_normal(
@@ -3092,18 +2947,6 @@ def create_joints_from_selection(
     return created
 
 
-def set_display_local_axis(joints: list[str], visible: bool) -> None:
-    """Sets displayLocalAxis visibility on the given joints.
-
-    Args:
-        joints (list[str]): Target joint names or DAG paths.
-        visible (bool): True to enable local rotation axis display, False to
-            disable it.
-    """
-    for joint in joints:
-        safe_set_attr(f"{joint}.displayLocalAxis", visible)
-
-
 def divide_joints(
     start_node: str,
     end_node: str,
@@ -3210,7 +3053,7 @@ def divide_joints(
     if is_direct_child and not parallel and prev_parent is not None:
         resolved_end: list[str] = cmds.ls(end_uuid, long=True) or []
         if resolved_end:
-            with _unlocked_attributes([resolved_end[0]]):
+            with dcc.attribute.unlocked_attributes([resolved_end[0]]):
                 cmds.parent(resolved_end[0], prev_parent)
 
     result: list[str] = []
@@ -3578,35 +3421,6 @@ def create_joints_from_isoparm(
     return _build_joint_chain(positions, rotations)
 
 
-def _filter_root_nodes(nodes: list[str]) -> list[str]:
-    """Filters out nodes that are descendants of another node in the list.
-
-    Args:
-        nodes (list[str]): Full DAG paths to filter.
-
-    Returns:
-        list[str]: Top-most unique DAG paths preserving input order.
-    """
-    full_paths: list[str] = cmds.ls(*nodes, long=True) or []
-    path_set: set[str] = set(full_paths)
-    roots: list[str] = []
-    seen: set[str] = set()
-
-    for path in full_paths:
-        if path in seen:
-            continue
-        seen.add(path)
-
-        parts: list[str] = path.split("|")
-        has_selected_ancestor: bool = any(
-            "|".join(parts[:idx]) in path_set for idx in range(2, len(parts))
-        )
-        if not has_selected_ancestor:
-            roots.append(path)
-
-    return roots
-
-
 def _unify_joint_hierarchy(
     joint_uuid: str,
     prev_aim: OpenMaya.MVector | None,
@@ -3660,7 +3474,10 @@ def _unify_joint_hierarchy(
         target_world_rot: OpenMaya.MMatrix = dcc.space.aim_matrix(
             curr_aim, curr_up, primary_axis, secondary_axis
         )
-        with _unparented_children(joint), _unlocked_attributes([joint]):
+        with (
+            dcc.node.unparented_children(joint),
+            dcc.attribute.unlocked_attributes([joint]),
+        ):
             _apply_world_rotation_to_orient(joint, target_world_rot)
 
         next_aim: OpenMaya.MVector = dcc.space.axis_vector(
@@ -3710,7 +3527,7 @@ def unify_joint_chain_orient(
         secondary_axis (int, optional): Secondary up axis index.
             Defaults to dcc.space.AXIS_Y.
     """
-    roots: list[str] = _filter_root_nodes(joints)
+    roots: list[str] = dcc.node.filter_root_nodes(joints)
     root_uuids: list[str] = [
         cmds.ls(root, uuid=True)[0] for root in roots if cmds.objExists(root)
     ]
@@ -3732,7 +3549,7 @@ def set_joint_radius(joints: list[str], radius: float) -> None:
         radius (float): Display radius value to assign.
     """
     for joint in joints:
-        safe_set_attr(f"{joint}.radius", radius)
+        dcc.attribute.safe_set_attr(f"{joint}.radius", radius)
 
 
 def _resolve_chain_from_selection(joints: list[str]) -> list[str]:
@@ -3843,7 +3660,10 @@ def planarize_joint_chain(
         if not resolved:
             continue
         joint: str = resolved[0]
-        with _unparented_children(joint), _unlocked_attributes([joint]):
+        with (
+            dcc.node.unparented_children(joint),
+            dcc.attribute.unlocked_attributes([joint]),
+        ):
             dcc.space.set_world_position(joint, target_pos)
 
     if orient:
@@ -3864,7 +3684,10 @@ def planarize_joint_chain(
                 primary_axis=primary_axis,
                 secondary_axis=hinge_axis,
             )
-            with _unparented_children(joint), _unlocked_attributes([joint]):
+            with (
+                dcc.node.unparented_children(joint),
+                dcc.attribute.unlocked_attributes([joint]),
+            ):
                 _apply_world_rotation_to_orient(joint, target_world_rot)
 
         end_resolved: list[str] = cmds.ls(chain_uuids[-1], long=True) or []
@@ -3894,7 +3717,7 @@ def set_segment_scale_compensate(
             to disable it. Defaults to False.
     """
     for joint in joints:
-        safe_set_attr(f"{joint}.ssc", enabled)
+        dcc.attribute.safe_set_attr(f"{joint}.ssc", enabled)
 
         parents: list[str] = (
             cmds.listRelatives(joint, parent=True, fullPath=True) or []
@@ -3925,7 +3748,7 @@ def set_joint_draw_style(joints: list[str], draw_style: int) -> None:
         raise ValueError(f"Invalid drawStyle index: {draw_style}")
 
     for joint in joints:
-        safe_set_attr(f"{joint}.drawStyle", draw_style)
+        dcc.attribute.safe_set_attr(f"{joint}.drawStyle", draw_style)
 
 
 def get_local_joint_orient(joint: str) -> tuple[float, float, float]:
@@ -3984,7 +3807,10 @@ def set_joint_orient_world(
         if not resolved:
             continue
         joint: str = resolved[0]
-        with _unparented_children(joint), _unlocked_attributes([joint]):
+        with (
+            dcc.node.unparented_children(joint),
+            dcc.attribute.unlocked_attributes([joint]),
+        ):
             _apply_world_rotation_to_orient(joint, world_rotation)
 
 
@@ -4007,7 +3833,10 @@ def set_joint_orient_local(
         if not resolved:
             continue
         joint: str = resolved[0]
-        with _unparented_children(joint), _unlocked_attributes([joint]):
+        with (
+            dcc.node.unparented_children(joint),
+            dcc.attribute.unlocked_attributes([joint]),
+        ):
             cmds.setAttr(f"{joint}.r", 0.0, 0.0, 0.0)
             cmds.setAttr(f"{joint}.ra", 0.0, 0.0, 0.0)
             cmds.setAttr(f"{joint}.jo", orient[0], orient[1], orient[2])

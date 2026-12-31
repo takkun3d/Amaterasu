@@ -24,7 +24,28 @@ specific transform and visibility attributes of Maya nodes.
 """
 
 from __future__ import annotations
+
+from collections.abc import Generator, Sequence
+from contextlib import contextmanager
+from typing import Any
+
 from maya import cmds
+
+TRANSFORM_ATTRS: tuple[str, ...] = (
+    "t",
+    "tx",
+    "ty",
+    "tz",
+    "r",
+    "rx",
+    "ry",
+    "rz",
+    "s",
+    "sx",
+    "sy",
+    "sz",
+    "v",
+)
 
 
 def __set_lock(
@@ -216,3 +237,84 @@ def lock_all_attributes(nodes: list[str]) -> None:
                 continue
             if cmds.getAttr(f"{node}.{attr}", settable=True):
                 cmds.setAttr(f"{node}.{attr}", lock=True)
+
+
+def set_locked(
+    nodes: list[str],
+    attrs: Sequence[str],
+    locked: bool,
+    keyable: bool | None = None,
+) -> None:
+    """Sets lock and optional keyable states for attributes on given nodes.
+
+    Args:
+        nodes (list[str]): Target node names or DAG paths.
+        attrs (Sequence[str]): Attribute names to modify.
+        locked (bool): True to lock attributes, False to unlock.
+        keyable (bool | None, optional): Keyable state to apply, or None to
+            leave unchanged. Defaults to None.
+    """
+    kwargs: dict[str, Any] = {"lock": locked}
+    if keyable is not None:
+        kwargs["keyable"] = keyable
+
+    for node in nodes:
+        for attr in attrs:
+            cmds.setAttr(f"{node}.{attr}", **kwargs)
+
+
+def safe_set_attr(plug: str, value: Any) -> None:
+    """Safely sets a plug value even if the plug is currently locked.
+
+    Args:
+        plug (str): Full attribute plug path (e.g., "joint1.v").
+        value (Any): Value to assign to the plug.
+    """
+    is_locked: bool = bool(cmds.getAttr(plug, lock=True))
+    if is_locked:
+        cmds.setAttr(plug, lock=False)
+
+    try:
+        cmds.setAttr(plug, value)
+
+    finally:
+        if is_locked:
+            cmds.setAttr(plug, lock=True)
+
+
+@contextmanager
+def unlocked_attributes(nodes: list[str]) -> Generator[None, None, None]:
+    """Temporarily unlocks all locked attributes on the given nodes.
+
+    Nodes are tracked by UUID so attributes are safely restored even if DAG
+    paths change within the context.
+
+    Args:
+        nodes (list[str]): Node names or DAG paths to unlock.
+
+    Yields:
+        Generator[None, None, None]: Control back to the wrapped block.
+    """
+    locked_map: list[tuple[str, list[str]]] = []
+    for node in nodes:
+        locked: list[str] = cmds.listAttr(node, locked=True) or []
+        if not locked:
+            continue
+
+        uuid: str = cmds.ls(node, uuid=True)[0]
+        locked_map.append((uuid, locked))
+        for attr in locked:
+            cmds.setAttr(f"{node}.{attr}", lock=False)
+
+    try:
+        yield
+
+    finally:
+        for uuid, attrs in locked_map:
+            resolved: list[str] = cmds.ls(uuid, long=True) or []
+            if not resolved:
+                continue
+
+            node_path: str = resolved[0]
+            for attr in attrs:
+                cmds.setAttr(f"{node_path}.{attr}", lock=True)
