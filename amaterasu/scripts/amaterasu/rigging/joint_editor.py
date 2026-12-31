@@ -114,6 +114,8 @@ class Settings(framework.ToolSettings):
         curve_divisions (framework.Variant[int]): Number of equal segments
             when creating a joint chain along a curve.
         radius (framework.Variant[float]): Display radius to apply to joints.
+        segment_scale_compensate (framework.Variant[bool]): Whether to enable
+            segmentScaleCompensate on target joints.
         across (framework.Variant[int]): The mirror plane index
             (0: XY, 1: YZ, 2: XZ).
         function (framework.Variant[int]): The mirror function index
@@ -132,6 +134,7 @@ class Settings(framework.ToolSettings):
     divide_hierarchy: framework.Variant[int] = framework.Variant(0)
     curve_divisions: framework.Variant[int] = framework.Variant(4)
     radius: framework.Variant[float] = framework.Variant(1.0)
+    segment_scale_compensate: framework.Variant[bool] = framework.Variant(False)
     across: framework.Variant[int] = framework.Variant(1)
     function: framework.Variant[int] = framework.Variant(0)
     search: framework.Variant[str] = framework.Variant("_L_")
@@ -447,6 +450,66 @@ class SetRadiusWidget(QtWidgets.QWidget):
         self.__radius.setValue(value)
 
 
+class SegmentScaleWidget(QtWidgets.QWidget):
+    """Widget for configuring segmentScaleCompensate on target joints.
+
+    Attributes:
+        apply_requested (QtCore.Signal): Emitted when the apply button is
+            clicked.
+    """
+
+    apply_requested: QtCore.Signal = QtCore.Signal()
+
+    def __init__(
+        self,
+        parent: QtWidgets.QWidget | None = None,
+        flag: QtCore.Qt.WindowType = QtCore.Qt.WindowType.Widget,
+    ) -> None:
+        """Initializes the segment scale compensate widget.
+
+        Args:
+            parent (QtWidgets.QWidget | None, optional): The parent widget.
+                Defaults to None.
+            flag (QtCore.Qt.WindowType, optional): The Qt window flags.
+                Defaults to Widget.
+        """
+        super().__init__(parent, flag)
+
+        main_layout: QtWidgets.QVBoxLayout = QtWidgets.QVBoxLayout(self)
+        main_layout.setContentsMargins(0, 0, 0, 0)
+
+        form_layout: widgets.FormLayout = widgets.FormLayout(self)
+        form_layout.setContentsMargins(0, 0, 0, 0)
+        main_layout.addLayout(form_layout)
+
+        self.__enabled: QtWidgets.QCheckBox = QtWidgets.QCheckBox(
+            "Segment Scale Compensate", self
+        )
+        form_layout.addRow(widgets.FormLabel(""), self.__enabled)
+
+        button: QtWidgets.QPushButton = QtWidgets.QPushButton(
+            "Set Segment Scale Compensate", self
+        )
+        button.clicked.connect(self.apply_requested.emit)
+        main_layout.addWidget(button)
+
+    def is_enabled(self) -> bool:
+        """Returns whether segmentScaleCompensate is enabled.
+
+        Returns:
+            bool: True if checked, False otherwise.
+        """
+        return self.__enabled.isChecked()
+
+    def set_enabled(self, value: bool) -> None:
+        """Sets the segmentScaleCompensate checkbox state.
+
+        Args:
+            value (bool): True to check, False to uncheck.
+        """
+        self.__enabled.setChecked(value)
+
+
 class MirrorJointWidget(QtWidgets.QWidget):
     """Widget for mirroring joint hierarchies across a plane.
 
@@ -627,21 +690,33 @@ class UtilitiesWidget(QtWidgets.QWidget):
         self._add_icon_button(
             row_1,
             "a_unify_orient.png",
-            "Unify Chain Orient (Propagate secondary axis from selected root)",
+            "Unify Chain Orient",
             self.unify_chain_orient,
         )
         self._add_icon_button(
             row_1,
             "a_align_v.png",
-            "Straighten Joint Chain (Select start and end joints)",
+            "Straighten Joint Chain",
             self.straighten_joint_chain,
         )
         self._add_icon_button(
             row_1,
-            "a_scale.png",
-            "Fix Segment Scale Compensate",
-            self.fix_segment_scale_compensate,
+            "a_planarize_xz.png",
+            "Planarize Joint Chain - XZ Plane / Rotate Y",
+            partial(self.planarize_joint_chain, AXIS_Y),
         )
+        self._add_icon_button(
+            row_1,
+            "a_planarize_xy.png",
+            "Planarize Joint Chain - XY Plane / Rotate Z",
+            partial(self.planarize_joint_chain, AXIS_Z),
+        )
+        # self._add_icon_button(
+        #     row_1,
+        #     "a_scale.png",
+        #     "Fix Segment Scale Compensate",
+        #     self.fix_segment_scale_compensate,
+        # )
         # self._add_icon_button(
         #     row_1,
         #     "a_one.png",
@@ -656,21 +731,19 @@ class UtilitiesWidget(QtWidgets.QWidget):
         self._add_icon_button(
             row_2,
             "a_select.png",
-            "Select End Joints (Selected hierarchy, or all if none selected)",
+            "Select End Joints",
             self.select_end_joints,
         )
         self._add_icon_button(
             row_2,
             "a_show_local_axis.png",
-            "Show Local Rotation Axes "
-            "(Selected joints, or all if none selected)",
+            "Show Local Rotation Axes",
             partial(self.set_display_local_axis, True),
         )
         self._add_icon_button(
             row_2,
             "a_hide_local_axis.png",
-            "Hide Local Rotation Axes "
-            "(Selected joints, or all if none selected)",
+            "Hide Local Rotation Axes",
             partial(self.set_display_local_axis, False),
         )
         self._add_icon_button(
@@ -712,7 +785,7 @@ class UtilitiesWidget(QtWidgets.QWidget):
         self._add_icon_button(
             row_2,
             "a_remove_color.png",
-            "Remove Object Color (Selected hierarchy, or all if none selected)",
+            "Remove Object Color",
             self.remove_color,
         )
         row_2.addStretch(True)
@@ -881,15 +954,15 @@ class UtilitiesWidget(QtWidgets.QWidget):
 
         cmds.select(*selection, replace=True)
 
-    @dcc.undo
-    def fix_segment_scale_compensate(self) -> None:
-        """Disables segmentScaleCompensate and links parent scale plugs."""
-        joints: list[str] = cmds.ls(selection=True, type="joint", long=True)
-        if not joints:
-            _logger.error("Select at least one joint.")
-            return
+    # @dcc.undo
+    # def fix_segment_scale_compensate(self) -> None:
+    #     """Disables segmentScaleCompensate and links parent scale plugs."""
+    #     joints: list[str] = cmds.ls(selection=True, type="joint", long=True)
+    #     if not joints:
+    #         _logger.error("Select at least one joint.")
+    #         return
 
-        fix_segment_scale_compensate(joints)
+    #     fix_segment_scale_compensate(joints)
 
     # @dcc.undo
     # def set_radius_to_one(self) -> None:
@@ -956,6 +1029,30 @@ class UtilitiesWidget(QtWidgets.QWidget):
         unify_joint_chain_orient(joints)
         cmds.select(*joints, replace=True)
 
+    @dcc.undo
+    def planarize_joint_chain(self, hinge_axis: int = AXIS_Y) -> None:
+        """Aligns a joint chain onto a single plane for clean IK behavior.
+
+        Args:
+            hinge_axis (int, optional): Plane normal / hinge rotation axis
+                (AXIS_Y for XZ plane, AXIS_Z for XY plane). Defaults to AXIS_Y.
+        """
+        selection: list[str] = cmds.ls(selection=True, type="joint", long=True)
+        if len(selection) < 2:
+            _logger.error(
+                "Select start and end joints, or at least three joints in a "
+                "chain."
+            )
+            return
+
+        if not planarize_joint_chain(selection, hinge_axis=hinge_axis):
+            _logger.error(
+                "Could not find a valid chain of at least three joints."
+            )
+            return
+
+        cmds.select(*selection, replace=True)
+
 
 class MainWindow(framework.ToolWindow[Settings]):
     """Main window for the Joint Editor tool."""
@@ -986,6 +1083,7 @@ class MainWindow(framework.ToolWindow[Settings]):
         self.__divide_joint: DivideJointWidget
         self.__create_from_curve: CreateFromCurveWidget
         self.__set_radius: SetRadiusWidget
+        self.__segment_scale: SegmentScaleWidget
         self.__mirror_joint: MirrorJointWidget
 
     def _create_tab_page(
@@ -1043,6 +1141,11 @@ class MainWindow(framework.ToolWindow[Settings]):
         self.__set_radius = SetRadiusWidget(parent)
         self.__set_radius.apply_requested.connect(self.apply_set_radius)
 
+        self.__segment_scale = SegmentScaleWidget(parent)
+        self.__segment_scale.apply_requested.connect(
+            self.apply_segment_scale_compensate
+        )
+
         self.__mirror_joint = MirrorJointWidget(parent)
         self.__mirror_joint.apply_requested.connect(self.apply_mirror)
 
@@ -1055,7 +1158,10 @@ class MainWindow(framework.ToolWindow[Settings]):
             "Create",
         )
         self.__tab_widget.addTab(
-            self._create_tab_page(self.__set_radius),
+            self._create_tab_page(
+                self.__set_radius,
+                self.__segment_scale,
+            ),
             "Edit",
         )
         self.__tab_widget.addTab(
@@ -1097,6 +1203,10 @@ class MainWindow(framework.ToolWindow[Settings]):
         settings.radius.bind(
             setter=self.__set_radius.set_radius,
             getter=self.__set_radius.radius,
+        )
+        settings.segment_scale_compensate.bind(
+            setter=self.__segment_scale.set_enabled,
+            getter=self.__segment_scale.is_enabled,
         )
         settings.across.bind(
             setter=self.__mirror_joint.set_across,
@@ -1334,6 +1444,26 @@ class MainWindow(framework.ToolWindow[Settings]):
 
         settings: Settings = self.tool_settings()
         set_joint_radius(joints, settings.radius.value())
+
+    @dcc.undo
+    def apply_segment_scale_compensate(self) -> None:
+        """Applies segmentScaleCompensate state to selected or all joints."""
+        self.save_settings()
+
+        selection: list[str] = cmds.ls(selection=True, long=True)
+        joints: list[str] = resolve_target_joints(
+            selection or None,
+            include_hierarchy=False,
+        )
+        if not joints:
+            _logger.warning("No joints found.")
+            return
+
+        settings: Settings = self.tool_settings()
+        set_segment_scale_compensate(
+            joints,
+            enabled=settings.segment_scale_compensate.value(),
+        )
 
     @dcc.undo
     def apply_mirror(self) -> None:
@@ -3735,6 +3865,223 @@ def set_joint_radius(joints: list[str], radius: float) -> None:
     """
     for joint in joints:
         safe_set_attr(f"{joint}.radius", radius)
+
+
+def _resolve_chain_from_selection(joints: list[str]) -> list[str]:
+    """Resolves a single ordered joint chain from two or more selected joints.
+
+    Args:
+        joints (list[str]): Selected joint names or DAG paths.
+
+    Returns:
+        list[str]: Ordered full DAG paths from start joint to end joint, or an
+            empty list if the selection does not belong to a single chain.
+    """
+    unique_paths: list[str] = list(
+        dict.fromkeys(cmds.ls(*joints, long=True) or [])
+    )
+    if len(unique_paths) < 2:
+        return []
+
+    if len(unique_paths) == 2:
+        chain: list[str] = _find_joint_chain(unique_paths[0], unique_paths[1])
+        if not chain:
+            chain = _find_joint_chain(unique_paths[1], unique_paths[0])
+        return chain
+
+    sorted_paths: list[str] = sorted(
+        unique_paths, key=lambda path: path.count("|")
+    )
+    chain = _find_joint_chain(sorted_paths[0], sorted_paths[-1])
+    if not chain:
+        return []
+
+    chain_set: set[str] = set(chain)
+    if not all(path in chain_set for path in unique_paths):
+        return []
+
+    return chain
+
+
+def _plane_normal_from_axis(
+    span_vec: OpenMaya.MVector,
+    ref_axis: OpenMaya.MVector,
+    fallback_axis: OpenMaya.MVector,
+) -> OpenMaya.MVector:
+    """Computes a unit plane normal perpendicular to span_vec near ref_axis.
+
+    Orthogonalizes ref_axis against span_vec so the resulting plane contains
+    both the start and end positions while matching ref_axis as closely as
+    possible.
+
+    Args:
+        span_vec (OpenMaya.MVector): Vector from start joint to end joint.
+        ref_axis (OpenMaya.MVector): Preferred plane normal direction.
+        fallback_axis (OpenMaya.MVector): Secondary fallback direction if
+            ref_axis is collinear with span_vec.
+
+    Returns:
+        OpenMaya.MVector: Unit normal vector of the plane.
+    """
+    if span_vec.length() < 1e-6:
+        return (
+            ref_axis.normal()
+            if ref_axis.length() >= 1e-6
+            else OpenMaya.MVector(0.0, 1.0, 0.0)
+        )
+
+    span_dir: OpenMaya.MVector = span_vec.normal()
+    for candidate in (
+        ref_axis,
+        fallback_axis,
+        OpenMaya.MVector(0.0, 1.0, 0.0),
+        OpenMaya.MVector(1.0, 0.0, 0.0),
+    ):
+        if candidate.length() < 1e-6:
+            continue
+        unit: OpenMaya.MVector = candidate.normal()
+        proj: OpenMaya.MVector = unit - (
+            span_dir * float(unit * span_dir)  # type: ignore
+        )
+        if proj.length() >= 1e-6:
+            return proj.normal()  # type: ignore
+
+    return OpenMaya.MVector(0.0, 1.0, 0.0)
+
+
+def planarize_joint_chain(
+    joints: list[str],
+    primary_axis: int = AXIS_X,
+    hinge_axis: int = AXIS_Y,
+    orient: bool = True,
+) -> bool:
+    """Projects intermediate joints onto a plane defined by the start joint.
+
+    Builds a plane containing the start and end joints whose normal aligns as
+    closely as possible to the start joint's hinge axis (AXIS_Y for XZ plane,
+    AXIS_Z for XY plane). Intermediate joints are moved by the shortest
+    distance onto this plane, and all joints in the chain are optionally
+    oriented with their primary axis aimed at their child and their hinge axis
+    aligned to the plane normal.
+
+    Args:
+        joints (list[str]): Start and end joints, or three or more joints
+            belonging to a single hierarchy.
+        primary_axis (int, optional): Primary aim axis index.
+            Defaults to AXIS_X.
+        hinge_axis (int, optional): Axis index used as the plane normal and
+            hinge rotation axis. Defaults to AXIS_Y.
+        orient (bool, optional): Whether to orient joints along the plane.
+            Defaults to True.
+
+    Returns:
+        bool: True if the chain was planarized, False if no valid chain of at
+            least three joints could be resolved.
+
+    Raises:
+        ValueError: If primary_axis and hinge_axis are identical.
+    """
+    if primary_axis == hinge_axis:
+        raise ValueError("primary_axis and hinge_axis must be different.")
+
+    chain: list[str] = _resolve_chain_from_selection(joints)
+    if len(chain) < 3:
+        return False
+
+    positions: list[OpenMaya.MVector] = [_world_position(jnt) for jnt in chain]
+    start_world_rot: OpenMaya.MMatrix = _rotation_matrix(
+        dcc.node.to_dag_path(chain[0]).inclusiveMatrix()
+    )
+    other_axis: int = 3 - primary_axis - hinge_axis
+    start_hinge: OpenMaya.MVector = _matrix_axis(start_world_rot, hinge_axis)
+    start_other: OpenMaya.MVector = _matrix_axis(start_world_rot, other_axis)
+
+    origin: OpenMaya.MVector = positions[0]
+    span_vec: OpenMaya.MVector = positions[-1] - origin
+    plane_normal: OpenMaya.MVector = _plane_normal_from_axis(
+        span_vec, start_hinge, start_other
+    )
+
+    projected_positions: list[OpenMaya.MVector] = [positions[0]]
+    for pos in positions[1:-1]:
+        offset: float = float((pos - origin) * plane_normal)  # type: ignore
+        projected_positions.append(pos - (plane_normal * offset))
+    projected_positions.append(positions[-1])
+
+    chain_uuids: list[str] = [cmds.ls(jnt, uuid=True)[0] for jnt in chain]
+
+    for jnt_uuid, target_pos in zip(
+        chain_uuids[1:-1], projected_positions[1:-1], strict=True
+    ):
+        resolved: list[str] = cmds.ls(jnt_uuid, long=True) or []
+        if not resolved:
+            continue
+        joint: str = resolved[0]
+        with _unparented_children(joint), _unlocked_attributes([joint]):
+            _apply_world_position(joint, target_pos)
+
+    if orient:
+        for idx, jnt_uuid in enumerate(chain_uuids[:-1]):
+            resolved = cmds.ls(jnt_uuid, long=True) or []
+            if not resolved:
+                continue
+            joint = resolved[0]
+            seg_vec: OpenMaya.MVector = (
+                projected_positions[idx + 1] - projected_positions[idx]
+            )
+            if seg_vec.length() < 1e-6:
+                continue
+
+            target_world_rot: OpenMaya.MMatrix = _build_aim_matrix(
+                seg_vec,
+                plane_normal,
+                primary_axis=primary_axis,
+                secondary_axis=hinge_axis,
+            )
+            with _unparented_children(joint), _unlocked_attributes([joint]):
+                _apply_world_rotation_to_orient(joint, target_world_rot)
+
+        end_resolved: list[str] = cmds.ls(chain_uuids[-1], long=True) or []
+        if end_resolved:
+            end_jnt: str = end_resolved[0]
+            child_joints: list[str] = (
+                cmds.listRelatives(
+                    end_jnt, children=True, fullPath=True, type="joint"
+                )
+                or []
+            )
+            if not child_joints:
+                set_same_as_parent([end_jnt])
+
+    return True
+
+
+def set_segment_scale_compensate(
+    joints: list[str],
+    enabled: bool = False,
+) -> None:
+    """Sets segmentScaleCompensate and ensures parent scale connections.
+
+    Args:
+        joints (list[str]): Target joint names or DAG paths.
+        enabled (bool, optional): True to enable segmentScaleCompensate, False
+            to disable it. Defaults to False.
+    """
+    for joint in joints:
+        safe_set_attr(f"{joint}.ssc", enabled)
+
+        parents: list[str] = (
+            cmds.listRelatives(joint, parent=True, fullPath=True) or []
+        )
+        if not parents:
+            continue
+
+        src_plug: str = f"{parents[0]}.s"
+        dst_plug: str = f"{joint}.is"
+        if cmds.objExists(src_plug) and not cmds.isConnected(
+            src_plug, dst_plug
+        ):
+            cmds.connectAttr(src_plug, dst_plug, force=True)
 
 
 def main(unique_id: str = "") -> None:
