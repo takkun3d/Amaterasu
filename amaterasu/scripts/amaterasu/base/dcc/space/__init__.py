@@ -25,7 +25,28 @@ from its internal modules for convenient access.
 """
 
 from __future__ import annotations
+
 from amaterasu.base.dcc.space.bounding_box import get_stacked_nodes
+from amaterasu.base.dcc.space.matrix import (
+    AXIS_VECTORS,
+    AXIS_X,
+    AXIS_Y,
+    AXIS_Z,
+    aim_matrix,
+    axis_vector,
+    canonicalize_vector,
+    extract_rotation,
+    pca_frame,
+    plane_normal_from_axis,
+    transform_normal,
+    transport_up_vector,
+)
+from amaterasu.base.dcc.space.sample import sample_arc_length
+from amaterasu.base.dcc.space.transform import (
+    get_world_position,
+    get_world_rotation,
+    set_world_position,
+)
 from amaterasu.base.dcc.space.unfreeze import (
     apply_affine_transformation,
     apply_align_to_components,
@@ -33,10 +54,24 @@ from amaterasu.base.dcc.space.unfreeze import (
 )
 
 __all__: list[str] = [
-    # bounding_box
-    "get_stacked_nodes",
-    # unfreeze
+    "AXIS_VECTORS",
+    "AXIS_X",
+    "AXIS_Y",
+    "AXIS_Z",
+    "aim_matrix",
     "apply_affine_transformation",
     "apply_align_to_components",
     "apply_triangle_transformation",
+    "axis_vector",
+    "canonicalize_vector",
+    "extract_rotation",
+    "get_stacked_nodes",
+    "get_world_position",
+    "get_world_rotation",
+    "pca_frame",
+    "plane_normal_from_axis",
+    "sample_arc_length",
+    "set_world_position",
+    "transform_normal",
+    "transport_up_vector",
 ]

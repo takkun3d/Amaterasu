@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import math
 import re
-from collections.abc import Callable, Generator
+from collections.abc import Generator
 from contextlib import contextmanager
 from functools import partial
 from itertools import pairwise, product
@@ -42,14 +42,6 @@ _logger: utils.Logger = utils.get_logger(__product__)
 ICON_SIZE: QtCore.QSize = QtCore.QSize(24, 24)
 
 # TODO: Move joint constants and helpers to amaterasu.base.dcc.joint.
-AXIS_X: int = 0
-AXIS_Y: int = 1
-AXIS_Z: int = 2
-AXIS_VECTORS: tuple[tuple[float, float, float], ...] = (
-    (1.0, 0.0, 0.0),
-    (0.0, 1.0, 0.0),
-    (0.0, 0.0, 1.0),
-)
 MIRROR_PLANES: tuple[str, ...] = ("XY", "YZ", "XZ")
 MIRROR_PLANE_FLAGS: tuple[str, ...] = ("mirrorXY", "mirrorYZ", "mirrorXZ")
 MIRROR_FUNCTIONS: tuple[str, ...] = ("Behavior", "Orientation")
@@ -86,6 +78,10 @@ DRAW_STYLE_NONE: int = 2
 DRAW_STYLE_JOINT: int = 3
 DRAW_STYLES: tuple[str, ...] = ("Bone", "Multi-child as Box", "None", "Joint")
 
+SPACE_WORLD: int = 0
+SPACE_LOCAL: int = 1
+ORIENT_SPACES: tuple[str, ...] = ("World", "Local")
+
 
 class _ComponentSample(NamedTuple):
     """Sampled world-space position and orientation vectors for a target.
@@ -119,6 +115,8 @@ class Settings(framework.ToolSettings):
             divided joints (0: Chain, 1: Parallel).
         curve_divisions (framework.Variant[int]): Number of equal segments
             when creating a joint chain along a curve.
+        orient_copy_space (framework.Variant[int]): Coordinate space used when
+            pasting copied joint orientation (0: World, 1: Local).
         radius (framework.Variant[float]): Display radius to apply to joints.
         segment_scale_compensate (framework.Variant[bool]): Whether to enable
             segmentScaleCompensate on target joints.
@@ -142,6 +140,7 @@ class Settings(framework.ToolSettings):
     divide_hierarchy: framework.Variant[int] = framework.Variant(0)
     curve_divisions: framework.Variant[int] = framework.Variant(4)
     radius: framework.Variant[float] = framework.Variant(1.0)
+    orient_copy_space: framework.Variant[int] = framework.Variant(SPACE_WORLD)
     segment_scale_compensate: framework.Variant[bool] = framework.Variant(False)
     draw_style: framework.Variant[int] = framework.Variant(DRAW_STYLE_BONE)
     across: framework.Variant[int] = framework.Variant(1)
@@ -395,6 +394,90 @@ class CreateFromCurveWidget(QtWidgets.QWidget):
             value (int): The segment count to set.
         """
         self.__divisions.setValue(value)
+
+
+class CopyJointOrientWidget(QtWidgets.QWidget):
+    """Widget for copying and pasting joint orientations in World/Local space.
+
+    Attributes:
+        copy_requested (QtCore.Signal): Emitted when the copy button is
+            clicked.
+        paste_requested (QtCore.Signal): Emitted when the paste button is
+            clicked.
+    """
+
+    copy_requested: QtCore.Signal = QtCore.Signal()
+    paste_requested: QtCore.Signal = QtCore.Signal()
+
+    def __init__(
+        self,
+        parent: QtWidgets.QWidget | None = None,
+        flag: QtCore.Qt.WindowType = QtCore.Qt.WindowType.Widget,
+    ) -> None:
+        """Initializes the copy/paste joint orient widget.
+
+        Args:
+            parent (QtWidgets.QWidget | None, optional): The parent widget.
+                Defaults to None.
+            flag (QtCore.Qt.WindowType, optional): The Qt window flags.
+                Defaults to Widget.
+        """
+        super().__init__(parent, flag)
+
+        main_layout: QtWidgets.QVBoxLayout = QtWidgets.QVBoxLayout(self)
+        main_layout.setContentsMargins(0, 0, 0, 0)
+
+        form_layout: widgets.FormLayout = widgets.FormLayout(self)
+        form_layout.setContentsMargins(0, 0, 0, 0)
+        main_layout.addLayout(form_layout)
+
+        self.__space: QtWidgets.QComboBox = QtWidgets.QComboBox(self)
+        self.__space.addItems(ORIENT_SPACES)
+        form_layout.addRow(widgets.FormLabel("Space"), self.__space)
+
+        button_layout: QtWidgets.QHBoxLayout = QtWidgets.QHBoxLayout()
+        button_layout.setContentsMargins(0, 0, 0, 0)
+        main_layout.addLayout(button_layout)
+
+        copy_button: QtWidgets.QPushButton = QtWidgets.QPushButton(
+            "Copy Orient", self
+        )
+        copy_button.clicked.connect(self.copy_requested.emit)
+        button_layout.addWidget(copy_button)
+
+        self.__paste_button: QtWidgets.QPushButton = QtWidgets.QPushButton(
+            "Paste Orient", self
+        )
+        self.__paste_button.setEnabled(False)
+        self.__paste_button.clicked.connect(self.paste_requested.emit)
+        button_layout.addWidget(self.__paste_button)
+
+    def space(self) -> int:
+        """Returns the selected coordinate space index.
+
+        Returns:
+            int: The space index (0: World, 1: Local).
+        """
+        return self.__space.currentIndex()
+
+    def set_space(self, value: int) -> None:
+        """Sets the coordinate space index.
+
+        Args:
+            value (int): The space index to select.
+        """
+        self.__space.setCurrentIndex(value)
+
+    def set_copied_source(self, source_name: str) -> None:
+        """Enables the paste button and updates its tooltip with source info.
+
+        Args:
+            source_name (str): Short name of the copied source node.
+        """
+        self.__paste_button.setEnabled(True)
+        self.__paste_button.setToolTip(
+            f"Paste orientation copied from {source_name}"
+        )
 
 
 class SetRadiusWidget(QtWidgets.QWidget):
@@ -772,13 +855,13 @@ class UtilitiesWidget(QtWidgets.QWidget):
             row_1,
             "a_planarize_xz.png",
             "Planarize Joint Chain - XZ Plane / Rotate Y",
-            partial(self.planarize_joint_chain, AXIS_Y),
+            partial(self.planarize_joint_chain, dcc.space.AXIS_Y),
         )
         self._add_icon_button(
             row_1,
             "a_planarize_xy.png",
             "Planarize Joint Chain - XY Plane / Rotate Z",
-            partial(self.planarize_joint_chain, AXIS_Z),
+            partial(self.planarize_joint_chain, dcc.space.AXIS_Z),
         )
         # self._add_icon_button(
         #     row_1,
@@ -1099,12 +1182,12 @@ class UtilitiesWidget(QtWidgets.QWidget):
         cmds.select(*joints, replace=True)
 
     @dcc.undo
-    def planarize_joint_chain(self, hinge_axis: int = AXIS_Y) -> None:
+    def planarize_joint_chain(self, hinge_axis: int = dcc.space.AXIS_Y) -> None:
         """Aligns a joint chain onto a single plane for clean IK behavior.
 
         Args:
             hinge_axis (int, optional): Plane normal / hinge rotation axis
-                (AXIS_Y for XZ plane, AXIS_Z for XY plane). Defaults to AXIS_Y.
+                (dcc.space.AXIS_Y for XZ plane, dcc.space.AXIS_Z for XY plane). Defaults to dcc.space.AXIS_Y.
         """
         selection: list[str] = cmds.ls(selection=True, type="joint", long=True)
         if len(selection) < 2:
@@ -1151,6 +1234,9 @@ class MainWindow(framework.ToolWindow[Settings]):
         self.__create_from_selection: CreateFromSelectionWidget
         self.__divide_joint: DivideJointWidget
         self.__create_from_curve: CreateFromCurveWidget
+        self.__copy_orient: CopyJointOrientWidget
+        self.__copied_world_rot: OpenMaya.MMatrix | None = None
+        self.__copied_local_orient: tuple[float, float, float] | None = None
         self.__set_radius: SetRadiusWidget
         self.__segment_scale: SegmentScaleWidget
         self.__draw_style: DrawStyleWidget
@@ -1208,6 +1294,10 @@ class MainWindow(framework.ToolWindow[Settings]):
             self.apply_create_from_curve
         )
 
+        self.__copy_orient = CopyJointOrientWidget(parent)
+        self.__copy_orient.copy_requested.connect(self.apply_copy_orient)
+        self.__copy_orient.paste_requested.connect(self.apply_paste_orient)
+
         self.__set_radius = SetRadiusWidget(parent)
         self.__set_radius.apply_requested.connect(self.apply_set_radius)
 
@@ -1232,6 +1322,7 @@ class MainWindow(framework.ToolWindow[Settings]):
         )
         self.__tab_widget.addTab(
             self._create_tab_page(
+                self.__copy_orient,
                 self.__set_radius,
                 self.__segment_scale,
                 self.__draw_style,
@@ -1273,6 +1364,10 @@ class MainWindow(framework.ToolWindow[Settings]):
         settings.curve_divisions.bind(
             setter=self.__create_from_curve.set_divisions,
             getter=self.__create_from_curve.divisions,
+        )
+        settings.orient_copy_space.bind(
+            setter=self.__copy_orient.set_space,
+            getter=self.__copy_orient.space,
         )
         settings.radius.bind(
             setter=self.__set_radius.set_radius,
@@ -1506,6 +1601,71 @@ class MainWindow(framework.ToolWindow[Settings]):
 
         cmds.select(*created, replace=True)
 
+    def apply_copy_orient(self) -> None:
+        """Copies world rotation and local jointOrient from the first node."""
+        self.save_settings()
+
+        selection: list[str] = cmds.ls(
+            selection=True, type="transform", long=True
+        )
+        if not selection:
+            _logger.error("Select a joint or transform to copy orientation.")
+            return
+
+        source: str = selection[0]
+        short_name: str = source.split("|")[-1]
+        self.__copied_world_rot = dcc.space.get_world_rotation(source)
+
+        if cmds.nodeType(source) == "joint":
+            self.__copied_local_orient = get_local_joint_orient(source)
+            _logger.info("Copied orientation from %s.", short_name)
+        else:
+            self.__copied_local_orient = None
+            _logger.warning(
+                "Copied world orientation from %s "
+                "(not a joint; local jointOrient unavailable).",
+                short_name,
+            )
+
+        self.__copy_orient.set_copied_source(short_name)
+
+    @dcc.undo
+    def apply_paste_orient(self) -> None:
+        """Pastes the copied orientation onto selected joints."""
+        self.save_settings()
+
+        if self.__copied_world_rot is None:
+            _logger.error("No orientation copied yet.")
+            return
+
+        joints: list[str] = cmds.ls(selection=True, type="joint", long=True)
+        if not joints:
+            _logger.error("Select at least one joint to paste orientation.")
+            return
+
+        settings: Settings = self.tool_settings()
+        space: int = settings.orient_copy_space.value()
+        target_uuids: list[str] = [cmds.ls(jnt, uuid=True)[0] for jnt in joints]
+
+        if space == SPACE_WORLD:
+            set_joint_orient_world(joints, self.__copied_world_rot)
+        else:
+            if self.__copied_local_orient is None:
+                _logger.error(
+                    "Copied source is not a joint; local jointOrient is "
+                    "unavailable."
+                )
+                return
+            set_joint_orient_local(joints, self.__copied_local_orient)
+
+        restored: list[str] = []
+        for uuid in target_uuids:
+            resolved: list[str] = cmds.ls(uuid, long=True) or []
+            if resolved:
+                restored.append(resolved[0])
+        if restored:
+            cmds.select(*restored, replace=True)
+
     @dcc.undo
     def apply_set_radius(self) -> None:
         """Applies the configured display radius to selected or all joints."""
@@ -1605,112 +1765,6 @@ def _iter_by_uuid(nodes: list[str]) -> Generator[str, None, None]:
             yield resolved[0]
 
 
-def _rotation_matrix(matrix: OpenMaya.MMatrix) -> OpenMaya.MMatrix:
-    """Extracts a pure rotation matrix without translation, scale, or shear.
-
-    Args:
-        matrix (OpenMaya.MMatrix): Source transformation matrix.
-
-    Returns:
-        OpenMaya.MMatrix: Orthonormal rotation matrix.
-    """
-    quat: OpenMaya.MQuaternion = OpenMaya.MTransformationMatrix(
-        matrix
-    ).rotation(asQuaternion=True)
-    return quat.asMatrix()  # type: ignore
-
-
-def _matrix_axis(matrix: OpenMaya.MMatrix, axis: int) -> OpenMaya.MVector:
-    """Returns the unit basis vector for the specified row of a matrix.
-
-    Args:
-        matrix (OpenMaya.MMatrix): Source matrix in Maya row-vector layout.
-        axis (int): Axis index (0: X, 1: Y, 2: Z).
-
-    Returns:
-        OpenMaya.MVector: Normalized basis vector for the given axis.
-    """
-    offset: int = axis * 4
-    result: OpenMaya.MVector = OpenMaya.MVector(
-        matrix[offset], matrix[offset + 1], matrix[offset + 2]
-    ).normal()
-    return result
-
-
-def _build_aim_matrix(
-    aim_vec: OpenMaya.MVector,
-    up_vec: OpenMaya.MVector,
-    primary_axis: int = AXIS_X,
-    secondary_axis: int = AXIS_Y,
-) -> OpenMaya.MMatrix:
-    """Builds a right-handed rotation matrix aligned to aim and up vectors.
-
-    Args:
-        aim_vec (OpenMaya.MVector): Target direction for the primary axis.
-        up_vec (OpenMaya.MVector): Reference direction for the secondary axis.
-        primary_axis (int, optional): Primary aim axis index.
-            Defaults to AXIS_X.
-        secondary_axis (int, optional): Secondary up axis index.
-            Defaults to AXIS_Y.
-
-    Returns:
-        OpenMaya.MMatrix: Right-handed orthonormal rotation matrix.
-
-    Raises:
-        ValueError: If primary_axis and secondary_axis are identical.
-    """
-    if primary_axis == secondary_axis:
-        raise ValueError("primary_axis and secondary_axis must be different.")
-
-    primary: OpenMaya.MVector = aim_vec.normal()
-    tertiary_axis: int = 3 - primary_axis - secondary_axis
-    is_cyclic: bool = (primary_axis + 1) % 3 == secondary_axis
-
-    ref_up: OpenMaya.MVector = up_vec
-    cross: OpenMaya.MVector = (
-        (primary ^ ref_up) if is_cyclic else (ref_up ^ primary)
-    )
-    if cross.length() < 1e-6:
-        # Fallback when aim_vec and up_vec are nearly collinear
-        fallback: OpenMaya.MVector = (
-            OpenMaya.MVector(0.0, 1.0, 0.0)
-            if abs(primary.y) < 0.9
-            else OpenMaya.MVector(1.0, 0.0, 0.0)
-        )
-        cross = (primary ^ fallback) if is_cyclic else (fallback ^ primary)
-
-    tertiary: OpenMaya.MVector = cross.normal()
-    secondary: OpenMaya.MVector = (
-        (tertiary ^ primary) if is_cyclic else (primary ^ tertiary)
-    ).normal()
-
-    rows: list[OpenMaya.MVector] = [OpenMaya.MVector()] * 3
-    rows[primary_axis] = primary
-    rows[secondary_axis] = secondary
-    rows[tertiary_axis] = tertiary
-
-    return OpenMaya.MMatrix(
-        (
-            rows[0].x,
-            rows[0].y,
-            rows[0].z,
-            0.0,
-            rows[1].x,
-            rows[1].y,
-            rows[1].z,
-            0.0,
-            rows[2].x,
-            rows[2].y,
-            rows[2].z,
-            0.0,
-            0.0,
-            0.0,
-            0.0,
-            1.0,
-        )
-    )
-
-
 def _apply_world_rotation_to_orient(
     joint: str,
     world_rot_matrix: OpenMaya.MMatrix,
@@ -1725,7 +1779,7 @@ def _apply_world_rotation_to_orient(
         world_rot_matrix (OpenMaya.MMatrix): Desired world-space rotation
             matrix.
     """
-    parent_rot: OpenMaya.MMatrix = _rotation_matrix(
+    parent_rot: OpenMaya.MMatrix = dcc.space.extract_rotation(
         dcc.node.to_dag_path(joint).exclusiveMatrix()
     )
     local_rot: OpenMaya.MMatrix = world_rot_matrix * parent_rot.inverse()
@@ -1755,47 +1809,16 @@ def _rotate_joints_around_local_axis(
         axis (int): Local axis index to rotate around (0: X, 1: Y, 2: Z).
         degree (float): Rotation angle in degrees.
     """
-    axis_vec: OpenMaya.MVector = OpenMaya.MVector(*AXIS_VECTORS[axis])
+    axis_vec: OpenMaya.MVector = OpenMaya.MVector(*dcc.space.AXIS_VECTORS[axis])
     delta_mat: OpenMaya.MMatrix = OpenMaya.MQuaternion(
         math.radians(degree), axis_vec
     ).asMatrix()
 
     for joint in _iter_by_uuid(joints):
-        curr_world_rot: OpenMaya.MMatrix = _rotation_matrix(
-            dcc.node.to_dag_path(joint).inclusiveMatrix()
-        )
+        curr_world_rot: OpenMaya.MMatrix = dcc.space.get_world_rotation(joint)
         target_world_rot: OpenMaya.MMatrix = delta_mat * curr_world_rot
         with _unparented_children(joint), _unlocked_attributes([joint]):
             _apply_world_rotation_to_orient(joint, target_world_rot)
-
-
-def _world_position(node: str) -> OpenMaya.MVector:
-    """Returns the world-space translation of a DAG node.
-
-    Args:
-        node (str): Node name or DAG path.
-
-    Returns:
-        OpenMaya.MVector: World-space position vector.
-    """
-    matrix: OpenMaya.MMatrix = dcc.node.to_dag_path(node).inclusiveMatrix()
-    return OpenMaya.MVector(matrix[12], matrix[13], matrix[14])
-
-
-def _apply_world_position(node: str, world_pos: OpenMaya.MVector) -> None:
-    """Moves a DAG node to the specified world-space position.
-
-    Args:
-        node (str): Target node name or DAG path.
-        world_pos (OpenMaya.MVector): Desired world-space position.
-    """
-    parent_inv: OpenMaya.MMatrix = (
-        dcc.node.to_dag_path(node).exclusiveMatrix().inverse()
-    )
-    local_pos: OpenMaya.MPoint = (
-        OpenMaya.MPoint(world_pos.x, world_pos.y, world_pos.z) * parent_inv
-    )
-    cmds.setAttr(f"{node}.t", local_pos.x, local_pos.y, local_pos.z)
 
 
 def _find_joint_chain(start_joint: str, end_joint: str) -> list[str]:
@@ -1971,36 +1994,36 @@ def resolve_target_joints(
 
 def aim_at_child(
     joints: list[str],
-    primary_axis: int = AXIS_X,
-    secondary_axis: int = AXIS_Y,
+    primary_axis: int = dcc.space.AXIS_X,
+    secondary_axis: int = dcc.space.AXIS_Y,
 ) -> None:
     """Aims each joint's primary axis toward its first child transform.
 
     Args:
         joints (list[str]): Target joint names or DAG paths.
         primary_axis (int, optional): Primary aim axis index.
-            Defaults to AXIS_X.
+            Defaults to dcc.space.AXIS_X.
         secondary_axis (int, optional): Secondary up axis index.
-            Defaults to AXIS_Y.
+            Defaults to dcc.space.AXIS_Y.
     """
     for joint in _iter_by_uuid(joints):
         with _unparented_children(joint) as children:
             if not children:
                 continue
 
-            aim_vec: OpenMaya.MVector = _world_position(
+            aim_vec: OpenMaya.MVector = dcc.space.get_world_position(
                 children[0]
-            ) - _world_position(joint)
+            ) - dcc.space.get_world_position(joint)
             if aim_vec.length() < 1e-6:
                 continue
 
-            curr_world_rot: OpenMaya.MMatrix = _rotation_matrix(
-                dcc.node.to_dag_path(joint).inclusiveMatrix()
+            curr_world_rot: OpenMaya.MMatrix = dcc.space.get_world_rotation(
+                joint
             )
-            up_vec: OpenMaya.MVector = _matrix_axis(
+            up_vec: OpenMaya.MVector = dcc.space.axis_vector(
                 curr_world_rot, secondary_axis
             )
-            target_world_rot: OpenMaya.MMatrix = _build_aim_matrix(
+            target_world_rot: OpenMaya.MMatrix = dcc.space.aim_matrix(
                 aim_vec, up_vec, primary_axis, secondary_axis
             )
 
@@ -2010,17 +2033,17 @@ def aim_at_child(
 
 def reverse_primary_axis(
     joints: list[str],
-    primary_axis: int = AXIS_X,
-    secondary_axis: int = AXIS_Y,
+    primary_axis: int = dcc.space.AXIS_X,
+    secondary_axis: int = dcc.space.AXIS_Y,
 ) -> None:
     """Reverses the primary axis orientation while preserving the up axis.
 
     Args:
         joints (list[str]): Target joint names or DAG paths.
         primary_axis (int, optional): Primary axis index to reverse.
-            Defaults to AXIS_X.
+            Defaults to dcc.space.AXIS_X.
         secondary_axis (int, optional): Secondary up axis index to preserve.
-            Defaults to AXIS_Y.
+            Defaults to dcc.space.AXIS_Y.
 
     Raises:
         ValueError: If primary_axis and secondary_axis are identical.
@@ -2053,7 +2076,7 @@ def set_same_as_parent(joints: list[str]) -> None:
 def twist_joints(
     joints: list[str],
     degree: float,
-    primary_axis: int = AXIS_X,
+    primary_axis: int = dcc.space.AXIS_X,
 ) -> None:
     """Twists joints around their local primary axis and bakes to jointOrient.
 
@@ -2061,7 +2084,7 @@ def twist_joints(
         joints (list[str]): Target joint names or DAG paths.
         degree (float): The twist angle in degrees.
         primary_axis (int, optional): Primary axis index to rotate around.
-            Defaults to AXIS_X.
+            Defaults to dcc.space.AXIS_X.
     """
     _rotate_joints_around_local_axis(joints, primary_axis, degree)
 
@@ -2108,8 +2131,8 @@ def mirror_joint(
 def straighten_joint_chain(
     start_joint: str,
     end_joint: str,
-    primary_axis: int = AXIS_X,
-    secondary_axis: int = AXIS_Y,
+    primary_axis: int = dcc.space.AXIS_X,
+    secondary_axis: int = dcc.space.AXIS_Y,
     orient: bool = True,
 ) -> bool:
     """Aligns intermediate joints in a straight line while preserving lengths.
@@ -2123,9 +2146,9 @@ def straighten_joint_chain(
         start_joint (str): Start joint name or DAG path.
         end_joint (str): End joint name or DAG path.
         primary_axis (int, optional): Primary aim axis index.
-            Defaults to AXIS_X.
+            Defaults to dcc.space.AXIS_X.
         secondary_axis (int, optional): Secondary up axis index.
-            Defaults to AXIS_Y.
+            Defaults to dcc.space.AXIS_Y.
         orient (bool, optional): Whether to orient joints along the line.
             Defaults to True.
 
@@ -2141,7 +2164,9 @@ def straighten_joint_chain(
     if not chain:
         return False
 
-    positions: list[OpenMaya.MVector] = [_world_position(jnt) for jnt in chain]
+    positions: list[OpenMaya.MVector] = [
+        dcc.space.get_world_position(jnt) for jnt in chain
+    ]
     start_pos: OpenMaya.MVector = positions[0]
     span_vec: OpenMaya.MVector = positions[-1] - start_pos
     if span_vec.length() < 1e-6:
@@ -2166,14 +2191,14 @@ def straighten_joint_chain(
                     _unparented_children(joint),
                     _unlocked_attributes([joint]),
                 ):
-                    _apply_world_position(joint, target_pos)
+                    dcc.space.set_world_position(joint, target_pos)
 
     if orient:
-        start_world_rot: OpenMaya.MMatrix = _rotation_matrix(
-            dcc.node.to_dag_path(chain[0]).inclusiveMatrix()
+        start_world_rot: OpenMaya.MMatrix = dcc.space.get_world_rotation(joint)
+        up_vec: OpenMaya.MVector = dcc.space.axis_vector(
+            start_world_rot, secondary_axis
         )
-        up_vec: OpenMaya.MVector = _matrix_axis(start_world_rot, secondary_axis)
-        target_world_rot: OpenMaya.MMatrix = _build_aim_matrix(
+        target_world_rot: OpenMaya.MMatrix = dcc.space.aim_matrix(
             span_vec, up_vec, primary_axis, secondary_axis
         )
         for joint in chain[:-1]:
@@ -2286,163 +2311,6 @@ def safe_set_attr(plug: str, value: Any) -> None:
             cmds.setAttr(plug, lock=True)
 
 
-def _transform_normal(
-    normal: OpenMaya.MVector,
-    inv_world_matrix: OpenMaya.MMatrix,
-) -> OpenMaya.MVector:
-    """Transforms an object-space normal to world space via (M^-1)^T.
-
-    Using the inverse-transpose matrix preserves perpendicularity to the
-    surface even when the mesh transform has non-uniform scale or shear.
-
-    Args:
-        normal (OpenMaya.MVector): Object-space normal vector.
-        inv_world_matrix (OpenMaya.MMatrix): Inverse world matrix of the
-            geometry shape (dag_path.inclusiveMatrixInverse()).
-
-    Returns:
-        OpenMaya.MVector: World-space normal vector (unnormalized).
-    """
-    return OpenMaya.MVector(
-        normal.x * inv_world_matrix[0]
-        + normal.y * inv_world_matrix[1]
-        + normal.z * inv_world_matrix[2],
-        normal.x * inv_world_matrix[4]
-        + normal.y * inv_world_matrix[5]
-        + normal.z * inv_world_matrix[6],
-        normal.x * inv_world_matrix[8]
-        + normal.y * inv_world_matrix[9]
-        + normal.z * inv_world_matrix[10],
-    )
-
-
-def _canonicalize_vector(vec: OpenMaya.MVector) -> OpenMaya.MVector:
-    """Flips a vector so its dominant component is positive.
-
-    Args:
-        vec (OpenMaya.MVector): Input vector.
-
-    Returns:
-        OpenMaya.MVector: Vector with a deterministic sign.
-    """
-    components: tuple[float, float, float] = (vec.x, vec.y, vec.z)
-    dominant: float = max(components, key=abs)
-    return -vec if dominant < 0.0 else vec
-
-
-def _jacobi_eigen_3x3(
-    matrix: list[list[float]],
-) -> list[tuple[float, OpenMaya.MVector]]:
-    """Computes eigenvalues and eigenvectors of a 3x3 symmetric matrix.
-
-    Args:
-        matrix (list[list[float]]): A 3x3 symmetric matrix.
-
-    Returns:
-        list[tuple[float, OpenMaya.MVector]]: Pairs of (eigenvalue, unit
-            eigenvector) sorted in descending order of eigenvalue.
-    """
-    a: list[list[float]] = [row[:] for row in matrix]
-    v: list[list[float]] = [
-        [1.0, 0.0, 0.0],
-        [0.0, 1.0, 0.0],
-        [0.0, 0.0, 1.0],
-    ]
-
-    for _ in range(30):
-        p: int = 0
-        q: int = 1
-        max_off: float = abs(a[0][1])
-        for i, j in ((0, 2), (1, 2)):
-            val: float = abs(a[i][j])
-            if val > max_off:
-                max_off = val
-                p, q = i, j
-
-        if max_off < 1e-10:
-            break
-
-        diff: float = a[q][q] - a[p][p]
-        if abs(a[p][q]) < 1e-15 * abs(diff):
-            t: float = a[p][q] / diff
-        else:
-            phi: float = diff / (2.0 * a[p][q])
-            t = 1.0 / (abs(phi) + math.sqrt(phi * phi + 1.0))
-            if phi < 0.0:
-                t = -t
-
-        c: float = 1.0 / math.sqrt(1.0 + t * t)
-        s: float = t * c
-
-        a_pq: float = a[p][q]
-        a[p][p] -= t * a_pq
-        a[q][q] += t * a_pq
-        a[p][q] = 0.0
-        a[q][p] = 0.0
-
-        r: int = 3 - p - q
-        a_rp: float = a[r][p]
-        a_rq: float = a[r][q]
-        a[r][p] = c * a_rp - s * a_rq
-        a[p][r] = a[r][p]
-        a[r][q] = s * a_rp + c * a_rq
-        a[q][r] = a[r][q]
-
-        for k in range(3):
-            v_kp: float = v[k][p]
-            v_kq: float = v[k][q]
-            v[k][p] = c * v_kp - s * v_kq
-            v[k][q] = s * v_kp + c * v_kq
-
-    pairs: list[tuple[float, OpenMaya.MVector]] = [
-        (a[i][i], OpenMaya.MVector(v[0][i], v[1][i], v[2][i]).normal())
-        for i in range(3)
-    ]
-    pairs.sort(key=lambda item: item[0], reverse=True)
-    return pairs
-
-
-def _pca_frame(
-    positions: list[OpenMaya.MVector],
-) -> list[tuple[float, OpenMaya.MVector]]:
-    """Computes principal axes of a 3D point cloud via covariance PCA.
-
-    Args:
-        positions (list[OpenMaya.MVector]): World-space sample positions.
-
-    Returns:
-        list[tuple[float, OpenMaya.MVector]]: Eigenvalue and unit eigenvector
-            pairs sorted from largest to smallest variance.
-    """
-    count: int = len(positions)
-    center: OpenMaya.MVector = OpenMaya.MVector(0.0, 0.0, 0.0)
-    for pos in positions:
-        center += pos
-    center /= float(count)
-
-    cov: list[list[float]] = [
-        [0.0, 0.0, 0.0],
-        [0.0, 0.0, 0.0],
-        [0.0, 0.0, 0.0],
-    ]
-    for pos in positions:
-        d: OpenMaya.MVector = pos - center
-        cov[0][0] += d.x * d.x
-        cov[0][1] += d.x * d.y
-        cov[0][2] += d.x * d.z
-        cov[1][1] += d.y * d.y
-        cov[1][2] += d.y * d.z
-        cov[2][2] += d.z * d.z
-
-    inv_n: float = 1.0 / float(count)
-    for i in range(3):
-        for j in range(i, 3):
-            cov[i][j] *= inv_n
-            cov[j][i] = cov[i][j]
-
-    return _jacobi_eigen_3x3(cov)
-
-
 def _curve_normal(
     curve_fn: OpenMaya.MFnNurbsCurve,
     param: float,
@@ -2549,7 +2417,9 @@ def _sample_mesh_vertices(
         normal_obj: OpenMaya.MVector = mesh_fn.getVertexNormal(
             vtx_id, False, OpenMaya.MSpace.kObject
         )
-        normal: OpenMaya.MVector = _transform_normal(normal_obj, inv_world)
+        normal: OpenMaya.MVector = dcc.space.transform_normal(
+            normal_obj, inv_world
+        )
         if normal.length() < 1e-6:
             normal = OpenMaya.MVector(0.0, 1.0, 0.0)
         else:
@@ -2614,7 +2484,7 @@ def _sample_mesh_edges(
             face_norm_obj: OpenMaya.MVector = mesh_fn.getPolygonNormal(
                 face_id, OpenMaya.MSpace.kObject
             )
-            face_norm: OpenMaya.MVector = _transform_normal(
+            face_norm: OpenMaya.MVector = dcc.space.transform_normal(
                 face_norm_obj, inv_world
             )
             if face_norm.length() >= 1e-6:
@@ -2665,7 +2535,9 @@ def _sample_mesh_faces(
         normal_obj: OpenMaya.MVector = mesh_fn.getPolygonNormal(
             face_id, OpenMaya.MSpace.kObject
         )
-        normal: OpenMaya.MVector = _transform_normal(normal_obj, inv_world)
+        normal: OpenMaya.MVector = dcc.space.transform_normal(
+            normal_obj, inv_world
+        )
         if normal.length() < 1e-6:
             normal = OpenMaya.MVector(0.0, 1.0, 0.0)
         else:
@@ -2831,7 +2703,7 @@ def _surface_frame_at_param(
         normal_obj: OpenMaya.MVector = surface_fn.normal(
             u, v, OpenMaya.MSpace.kObject
         )
-        normal = _transform_normal(normal_obj, inv_world)
+        normal = dcc.space.transform_normal(normal_obj, inv_world)
     except RuntimeError:
         pass
 
@@ -3050,14 +2922,14 @@ def _collect_component_samples(
             if not dag_path.node().hasFn(OpenMaya.MFn.kTransform):
                 continue
             world_mat: OpenMaya.MMatrix = dag_path.inclusiveMatrix()
-            rot_mat: OpenMaya.MMatrix = _rotation_matrix(world_mat)
+            rot_mat: OpenMaya.MMatrix = dcc.space.extract_rotation(world_mat)
             samples.append(
                 _ComponentSample(
                     position=OpenMaya.MVector(
                         world_mat[12], world_mat[13], world_mat[14]
                     ),
-                    aim_vec=_matrix_axis(rot_mat, AXIS_X),
-                    up_vec=_matrix_axis(rot_mat, AXIS_Y),
+                    aim_vec=dcc.space.axis_vector(rot_mat, dcc.space.AXIS_X),
+                    up_vec=dcc.space.axis_vector(rot_mat, dcc.space.AXIS_Y),
                     is_surface=False,
                 )
             )
@@ -3105,7 +2977,7 @@ def _resolve_center_orientation(
         OpenMaya.MMatrix: World-space orthonormal rotation matrix.
     """
     if len(samples) == 1:
-        return _build_aim_matrix(samples[0].aim_vec, samples[0].up_vec)
+        return dcc.space.aim_matrix(samples[0].aim_vec, samples[0].up_vec)
 
     aim_avg: OpenMaya.MVector = OpenMaya.MVector(0.0, 0.0, 0.0)
     up_avg: OpenMaya.MVector = OpenMaya.MVector(0.0, 0.0, 0.0)
@@ -3120,7 +2992,7 @@ def _resolve_center_orientation(
     up_avg /= count_f
 
     if len(samples) >= 3:
-        eigen_pairs: list[tuple[float, OpenMaya.MVector]] = _pca_frame(
+        eigen_pairs: list[tuple[float, OpenMaya.MVector]] = dcc.space.pca_frame(
             [sample.position for sample in samples]
         )
         l0, v0 = eigen_pairs[0]
@@ -3137,26 +3009,26 @@ def _resolve_center_orientation(
                 / count_f
             )
             if mean_axial < 0.35:
-                return _build_aim_matrix(
-                    _canonicalize_vector(v2),
-                    _canonicalize_vector(v0),
+                return dcc.space.aim_matrix(
+                    dcc.space.canonicalize_vector(v2),
+                    dcc.space.canonicalize_vector(v0),
                 )
 
         if aim_avg.length() < 1e-4:
             if is_planar:
-                return _build_aim_matrix(
-                    _canonicalize_vector(v2),
-                    _canonicalize_vector(v0),
+                return dcc.space.aim_matrix(
+                    dcc.space.canonicalize_vector(v2),
+                    dcc.space.canonicalize_vector(v0),
                 )
             if l0 > 1e-6:
-                return _build_aim_matrix(
-                    _canonicalize_vector(v0),
-                    _canonicalize_vector(v1),
+                return dcc.space.aim_matrix(
+                    dcc.space.canonicalize_vector(v0),
+                    dcc.space.canonicalize_vector(v1),
                 )
             return OpenMaya.MMatrix()
 
         if up_avg.length() < 1e-4 and l0 > 1e-6:
-            up_avg = _canonicalize_vector(v0)
+            up_avg = dcc.space.canonicalize_vector(v0)
 
     if aim_avg.length() < 1e-4:
         return OpenMaya.MMatrix()
@@ -3164,7 +3036,7 @@ def _resolve_center_orientation(
     if up_avg.length() < 1e-4:
         up_avg = OpenMaya.MVector(0.0, 1.0, 0.0)
 
-    return _build_aim_matrix(aim_avg, up_avg)
+    return dcc.space.aim_matrix(aim_avg, up_avg)
 
 
 def create_joints_from_selection(
@@ -3193,7 +3065,7 @@ def create_joints_from_selection(
     if each:
         for sample in samples:
             rot_mat: OpenMaya.MMatrix | None = (
-                _build_aim_matrix(sample.aim_vec, sample.up_vec)
+                dcc.space.aim_matrix(sample.aim_vec, sample.up_vec)
                 if align
                 else None
             )
@@ -3237,8 +3109,8 @@ def divide_joints(
     end_node: str,
     divisions: int = 2,
     parallel: bool = False,
-    primary_axis: int = AXIS_X,
-    secondary_axis: int = AXIS_Y,
+    primary_axis: int = dcc.space.AXIS_X,
+    secondary_axis: int = dcc.space.AXIS_Y,
 ) -> list[str]:
     """Creates evenly spaced joints between start and end nodes.
 
@@ -3255,9 +3127,9 @@ def divide_joints(
         parallel (bool, optional): If True, places created joints as siblings
             instead of chaining them. Defaults to False.
         primary_axis (int, optional): Primary aim axis index.
-            Defaults to AXIS_X.
+            Defaults to dcc.space.AXIS_X.
         secondary_axis (int, optional): Secondary up axis index.
-            Defaults to AXIS_Y.
+            Defaults to dcc.space.AXIS_Y.
 
     Returns:
         list[str]: Full DAG paths of the newly created joints.
@@ -3270,26 +3142,24 @@ def divide_joints(
     if start_path == end_path:
         return []
 
-    start_pos: OpenMaya.MVector = _world_position(start_path)
-    end_pos: OpenMaya.MVector = _world_position(end_path)
+    start_pos: OpenMaya.MVector = dcc.space.get_world_position(start_path)
+    end_pos: OpenMaya.MVector = dcc.space.get_world_position(end_path)
     span_vec: OpenMaya.MVector = end_pos - start_pos
     if span_vec.length() < 1e-6:
         return []
 
-    start_world_rot: OpenMaya.MMatrix = _rotation_matrix(
-        dcc.node.to_dag_path(start_path).inclusiveMatrix()
-    )
-    start_primary: OpenMaya.MVector = _matrix_axis(
+    start_world_rot: OpenMaya.MMatrix = dcc.space.get_world_rotation(start_path)
+    start_primary: OpenMaya.MVector = dcc.space.axis_vector(
         start_world_rot, primary_axis
     )
-    start_secondary: OpenMaya.MVector = _matrix_axis(
+    start_secondary: OpenMaya.MVector = dcc.space.axis_vector(
         start_world_rot, secondary_axis
     )
 
     if start_primary * span_vec.normal() >= 1.0 - 1e-5:
         target_world_rot: OpenMaya.MMatrix = start_world_rot
     else:
-        target_world_rot = _build_aim_matrix(
+        target_world_rot = dcc.space.aim_matrix(
             span_vec, start_secondary, primary_axis, secondary_axis
         )
 
@@ -3328,7 +3198,7 @@ def divide_joints(
             joint = cmds.createNode("joint", skipSelect=True)
 
         joint_long: str = cmds.ls(joint, long=True)[0]
-        _apply_world_position(joint_long, pos)
+        dcc.space.set_world_position(joint_long, pos)
         _apply_world_rotation_to_orient(joint_long, target_world_rot)
         if radius is not None:
             cmds.setAttr(f"{joint_long}.radius", radius)
@@ -3430,72 +3300,6 @@ def _initial_curve_up_vector(
     return OpenMaya.MVector(1.0, 0.0, 0.0)
 
 
-def _sample_arc_length(
-    eval_point: Callable[[float], OpenMaya.MVector],
-    t_min: float,
-    t_max: float,
-    divisions: int,
-) -> tuple[list[OpenMaya.MVector], list[float]]:
-    """Samples evenly spaced world positions along a 1D parametric path.
-
-    Uses a dense world-space polyline lookup table so spacing remains uniform
-    even when the source transform has non-uniform scale or shear.
-
-    Args:
-        eval_point (Callable[[float], OpenMaya.MVector]): Callback returning a
-            world-space position for a parameter value.
-        t_min (float): Start parameter value.
-        t_max (float): End parameter value.
-        divisions (int): Number of equal arc-length segments (minimum 1).
-
-    Returns:
-        tuple[list[OpenMaya.MVector], list[float]]: Tuple of (world positions,
-            sampled parameters) of length divisions + 1.
-    """
-    span: float = t_max - t_min
-    if abs(span) <= 1e-6 or divisions < 1:
-        return [], []
-
-    lut_steps: int = max(divisions * 16, 256)
-    lut_params: list[float] = [
-        t_min + (span * (float(i) / float(lut_steps)))
-        for i in range(lut_steps + 1)
-    ]
-    lut_points: list[OpenMaya.MVector] = [eval_point(t) for t in lut_params]
-
-    cum_lengths: list[float] = [0.0]
-    for prev_pt, next_pt in pairwise(lut_points):
-        cum_lengths.append(cum_lengths[-1] + (next_pt - prev_pt).length())
-
-    total_length: float = cum_lengths[-1]
-    if total_length <= 1e-6:
-        return [], []
-
-    positions: list[OpenMaya.MVector] = [lut_points[0]]
-    params: list[float] = [t_min]
-    seg_idx: int = 0
-
-    for step in range(1, divisions):
-        target_len: float = total_length * (float(step) / float(divisions))
-        while seg_idx < lut_steps - 1 and cum_lengths[seg_idx + 1] < target_len:
-            seg_idx += 1
-
-        seg_start: float = cum_lengths[seg_idx]
-        seg_len: float = cum_lengths[seg_idx + 1] - seg_start
-        ratio: float = (
-            (target_len - seg_start) / seg_len if seg_len > 1e-9 else 0.0
-        )
-        t: float = lut_params[seg_idx] + (
-            (lut_params[seg_idx + 1] - lut_params[seg_idx]) * ratio
-        )
-        positions.append(eval_point(t))
-        params.append(t)
-
-    positions.append(lut_points[-1])
-    params.append(t_max)
-    return positions, params
-
-
 def _build_joint_chain(
     positions: list[OpenMaya.MVector],
     rotations: list[OpenMaya.MMatrix],
@@ -3525,7 +3329,7 @@ def _build_joint_chain(
             joint = cmds.createNode("joint", skipSelect=True)
 
         joint_long: str = cmds.ls(joint, long=True)[0]
-        _apply_world_position(joint_long, pos)
+        dcc.space.set_world_position(joint_long, pos)
 
         if idx < len(rotations):
             _apply_world_rotation_to_orient(joint_long, rotations[idx])
@@ -3614,8 +3418,8 @@ def _parse_isoparm(
 def create_joints_from_curve(
     curve: str,
     divisions: int = 4,
-    primary_axis: int = AXIS_X,
-    secondary_axis: int = AXIS_Y,
+    primary_axis: int = dcc.space.AXIS_X,
+    secondary_axis: int = dcc.space.AXIS_Y,
 ) -> list[str]:
     """Creates an evenly spaced joint chain along a NURBS curve.
 
@@ -3628,9 +3432,9 @@ def create_joints_from_curve(
         divisions (int, optional): Number of equal segments along the curve
             (minimum 1). Defaults to 4.
         primary_axis (int, optional): Primary aim axis index.
-            Defaults to AXIS_X.
+            Defaults to dcc.space.AXIS_X.
         secondary_axis (int, optional): Secondary up axis index.
-            Defaults to AXIS_Y.
+            Defaults to dcc.space.AXIS_Y.
 
     Returns:
         list[str]: Full DAG paths of the created joint chain from root to leaf.
@@ -3650,7 +3454,7 @@ def create_joints_from_curve(
 
     curve_fn: OpenMaya.MFnNurbsCurve = OpenMaya.MFnNurbsCurve(dag_path)
     u_min, u_max = curve_fn.knotDomain
-    positions, params = _sample_arc_length(
+    positions, params = dcc.space.sample_arc_length(
         lambda u: OpenMaya.MVector(
             curve_fn.getPointAtParam(u, OpenMaya.MSpace.kWorld)
         ),
@@ -3677,15 +3481,14 @@ def create_joints_from_curve(
                 curve_fn, params, curr_aim
             )
         else:
-            transport: OpenMaya.MQuaternion = prev_aim.rotateTo(curr_aim)
-            curr_up = prev_up.rotateBy(transport)
+            curr_up = dcc.space.transport_up_vector(prev_aim, prev_up, curr_aim)
 
-        rot_mat: OpenMaya.MMatrix = _build_aim_matrix(
+        rot_mat: OpenMaya.MMatrix = dcc.space.aim_matrix(
             curr_aim, curr_up, primary_axis, secondary_axis
         )
         rotations.append(rot_mat)
         prev_aim = curr_aim
-        prev_up = _matrix_axis(rot_mat, secondary_axis)
+        prev_up = dcc.space.axis_vector(rot_mat, secondary_axis)
 
     return _build_joint_chain(positions, rotations)
 
@@ -3693,8 +3496,8 @@ def create_joints_from_curve(
 def create_joints_from_isoparm(
     isoparm: str,
     divisions: int = 4,
-    primary_axis: int = AXIS_X,
-    secondary_axis: int = AXIS_Y,
+    primary_axis: int = dcc.space.AXIS_X,
+    secondary_axis: int = dcc.space.AXIS_Y,
 ) -> list[str]:
     """Creates an evenly spaced joint chain along a NURBS surface isoparm.
 
@@ -3708,9 +3511,9 @@ def create_joints_from_isoparm(
         divisions (int, optional): Number of equal segments along the isoparm
             (minimum 1). Defaults to 4.
         primary_axis (int, optional): Primary aim axis index.
-            Defaults to AXIS_X.
+            Defaults to dcc.space.AXIS_X.
         secondary_axis (int, optional): Secondary up axis index.
-            Defaults to AXIS_Y.
+            Defaults to dcc.space.AXIS_Y.
 
     Returns:
         list[str]: Full DAG paths of the created joint chain from root to leaf.
@@ -3732,7 +3535,7 @@ def create_joints_from_isoparm(
             surface_fn.getPointAtParam(u, v, OpenMaya.MSpace.kWorld)
         )
 
-    positions, params = _sample_arc_length(
+    positions, params = dcc.space.sample_arc_length(
         _eval_point, range_start, range_end, divisions
     )
     if len(positions) < 2:
@@ -3756,8 +3559,7 @@ def create_joints_from_isoparm(
         if (curr_aim ^ surf_normal).length() >= 1e-3:
             curr_up: OpenMaya.MVector = surf_normal
         elif prev_aim is not None and prev_up is not None:
-            transport: OpenMaya.MQuaternion = prev_aim.rotateTo(curr_aim)
-            curr_up = prev_up.rotateBy(transport)
+            curr_up = dcc.space.transport_up_vector(prev_aim, prev_up, curr_aim)
         else:
             world_y: OpenMaya.MVector = OpenMaya.MVector(0.0, 1.0, 0.0)
             curr_up = (
@@ -3766,12 +3568,12 @@ def create_joints_from_isoparm(
                 else OpenMaya.MVector(1.0, 0.0, 0.0)
             )
 
-        rot_mat: OpenMaya.MMatrix = _build_aim_matrix(
+        rot_mat: OpenMaya.MMatrix = dcc.space.aim_matrix(
             curr_aim, curr_up, primary_axis, secondary_axis
         )
         rotations.append(rot_mat)
         prev_aim = curr_aim
-        prev_up = _matrix_axis(rot_mat, secondary_axis)
+        prev_up = dcc.space.axis_vector(rot_mat, secondary_axis)
 
     return _build_joint_chain(positions, rotations)
 
@@ -3803,33 +3605,6 @@ def _filter_root_nodes(nodes: list[str]) -> list[str]:
             roots.append(path)
 
     return roots
-
-
-def _transport_up_vector(
-    prev_aim: OpenMaya.MVector,
-    prev_up: OpenMaya.MVector,
-    curr_aim: OpenMaya.MVector,
-) -> OpenMaya.MVector:
-    """Transports an up vector smoothly from prev_aim to curr_aim.
-
-    Uses minimal-rotation quaternion transport, keeping prev_up unchanged when
-    the two aim vectors are nearly opposite to avoid arbitrary 180-degree
-    flipping.
-
-    Args:
-        prev_aim (OpenMaya.MVector): Previous unit primary axis vector.
-        prev_up (OpenMaya.MVector): Previous unit secondary axis vector.
-        curr_aim (OpenMaya.MVector): Target unit primary axis vector.
-
-    Returns:
-        OpenMaya.MVector: Transported reference up vector.
-    """
-    dot: float = float(prev_aim * curr_aim)  # type: ignore
-    if dot < -1.0 + 1e-5:
-        return prev_up
-
-    transport: OpenMaya.MQuaternion = prev_aim.rotateTo(curr_aim)
-    return prev_up.rotateBy(transport)  # type: ignore
 
 
 def _unify_joint_hierarchy(
@@ -3868,44 +3643,42 @@ def _unify_joint_hierarchy(
         cmds.ls(child, uuid=True)[0] for child in child_joints
     ]
 
-    curr_world_rot: OpenMaya.MMatrix = _rotation_matrix(
-        dcc.node.to_dag_path(joint).inclusiveMatrix()
-    )
-    aim_vec: OpenMaya.MVector = _world_position(
+    curr_world_rot: OpenMaya.MMatrix = dcc.space.get_world_rotation(joint)
+    aim_vec: OpenMaya.MVector = dcc.space.get_world_position(
         child_joints[0]
-    ) - _world_position(joint)
+    ) - dcc.space.get_world_position(joint)
 
     if aim_vec.length() >= 1e-6:
         curr_aim: OpenMaya.MVector = aim_vec.normal()
         if prev_aim is None or prev_up is None:
-            curr_up: OpenMaya.MVector = _matrix_axis(
+            curr_up: OpenMaya.MVector = dcc.space.axis_vector(
                 curr_world_rot, secondary_axis
             )
         else:
-            curr_up = _transport_up_vector(prev_aim, prev_up, curr_aim)
+            curr_up = dcc.space.transport_up_vector(prev_aim, prev_up, curr_aim)
 
-        target_world_rot: OpenMaya.MMatrix = _build_aim_matrix(
+        target_world_rot: OpenMaya.MMatrix = dcc.space.aim_matrix(
             curr_aim, curr_up, primary_axis, secondary_axis
         )
         with _unparented_children(joint), _unlocked_attributes([joint]):
             _apply_world_rotation_to_orient(joint, target_world_rot)
 
-        next_aim: OpenMaya.MVector = _matrix_axis(
+        next_aim: OpenMaya.MVector = dcc.space.axis_vector(
             target_world_rot, primary_axis
         )
-        next_up: OpenMaya.MVector = _matrix_axis(
+        next_up: OpenMaya.MVector = dcc.space.axis_vector(
             target_world_rot, secondary_axis
         )
     else:
         next_aim = (
             prev_aim
             if prev_aim is not None
-            else _matrix_axis(curr_world_rot, primary_axis)
+            else dcc.space.axis_vector(curr_world_rot, primary_axis)
         )
         next_up = (
             prev_up
             if prev_up is not None
-            else _matrix_axis(curr_world_rot, secondary_axis)
+            else dcc.space.axis_vector(curr_world_rot, secondary_axis)
         )
 
     for child_uuid in child_uuids:
@@ -3920,8 +3693,8 @@ def _unify_joint_hierarchy(
 
 def unify_joint_chain_orient(
     joints: list[str],
-    primary_axis: int = AXIS_X,
-    secondary_axis: int = AXIS_Y,
+    primary_axis: int = dcc.space.AXIS_X,
+    secondary_axis: int = dcc.space.AXIS_Y,
 ) -> None:
     """Unifies primary and secondary axis orientations down joint chains.
 
@@ -3933,9 +3706,9 @@ def unify_joint_chain_orient(
     Args:
         joints (list[str]): Root joint names or DAG paths.
         primary_axis (int, optional): Primary aim axis index.
-            Defaults to AXIS_X.
+            Defaults to dcc.space.AXIS_X.
         secondary_axis (int, optional): Secondary up axis index.
-            Defaults to AXIS_Y.
+            Defaults to dcc.space.AXIS_Y.
     """
     roots: list[str] = _filter_root_nodes(joints)
     root_uuids: list[str] = [
@@ -3998,63 +3771,17 @@ def _resolve_chain_from_selection(joints: list[str]) -> list[str]:
     return chain
 
 
-def _plane_normal_from_axis(
-    span_vec: OpenMaya.MVector,
-    ref_axis: OpenMaya.MVector,
-    fallback_axis: OpenMaya.MVector,
-) -> OpenMaya.MVector:
-    """Computes a unit plane normal perpendicular to span_vec near ref_axis.
-
-    Orthogonalizes ref_axis against span_vec so the resulting plane contains
-    both the start and end positions while matching ref_axis as closely as
-    possible.
-
-    Args:
-        span_vec (OpenMaya.MVector): Vector from start joint to end joint.
-        ref_axis (OpenMaya.MVector): Preferred plane normal direction.
-        fallback_axis (OpenMaya.MVector): Secondary fallback direction if
-            ref_axis is collinear with span_vec.
-
-    Returns:
-        OpenMaya.MVector: Unit normal vector of the plane.
-    """
-    if span_vec.length() < 1e-6:
-        return (
-            ref_axis.normal()
-            if ref_axis.length() >= 1e-6
-            else OpenMaya.MVector(0.0, 1.0, 0.0)
-        )
-
-    span_dir: OpenMaya.MVector = span_vec.normal()
-    for candidate in (
-        ref_axis,
-        fallback_axis,
-        OpenMaya.MVector(0.0, 1.0, 0.0),
-        OpenMaya.MVector(1.0, 0.0, 0.0),
-    ):
-        if candidate.length() < 1e-6:
-            continue
-        unit: OpenMaya.MVector = candidate.normal()
-        proj: OpenMaya.MVector = unit - (
-            span_dir * float(unit * span_dir)  # type: ignore
-        )
-        if proj.length() >= 1e-6:
-            return proj.normal()  # type: ignore
-
-    return OpenMaya.MVector(0.0, 1.0, 0.0)
-
-
 def planarize_joint_chain(
     joints: list[str],
-    primary_axis: int = AXIS_X,
-    hinge_axis: int = AXIS_Y,
+    primary_axis: int = dcc.space.AXIS_X,
+    hinge_axis: int = dcc.space.AXIS_Y,
     orient: bool = True,
 ) -> bool:
     """Projects intermediate joints onto a plane defined by the start joint.
 
     Builds a plane containing the start and end joints whose normal aligns as
-    closely as possible to the start joint's hinge axis (AXIS_Y for XZ plane,
-    AXIS_Z for XY plane). Intermediate joints are moved by the shortest
+    closely as possible to the start joint's hinge axis (dcc.space.AXIS_Y for XZ plane,
+    dcc.space.AXIS_Z for XY plane). Intermediate joints are moved by the shortest
     distance onto this plane, and all joints in the chain are optionally
     oriented with their primary axis aimed at their child and their hinge axis
     aligned to the plane normal.
@@ -4063,9 +3790,9 @@ def planarize_joint_chain(
         joints (list[str]): Start and end joints, or three or more joints
             belonging to a single hierarchy.
         primary_axis (int, optional): Primary aim axis index.
-            Defaults to AXIS_X.
+            Defaults to dcc.space.AXIS_X.
         hinge_axis (int, optional): Axis index used as the plane normal and
-            hinge rotation axis. Defaults to AXIS_Y.
+            hinge rotation axis. Defaults to dcc.space.AXIS_Y.
         orient (bool, optional): Whether to orient joints along the plane.
             Defaults to True.
 
@@ -4083,17 +3810,21 @@ def planarize_joint_chain(
     if len(chain) < 3:
         return False
 
-    positions: list[OpenMaya.MVector] = [_world_position(jnt) for jnt in chain]
-    start_world_rot: OpenMaya.MMatrix = _rotation_matrix(
-        dcc.node.to_dag_path(chain[0]).inclusiveMatrix()
-    )
+    positions: list[OpenMaya.MVector] = [
+        dcc.space.get_world_position(jnt) for jnt in chain
+    ]
+    start_world_rot: OpenMaya.MMatrix = dcc.space.get_world_rotation(chain[0])
     other_axis: int = 3 - primary_axis - hinge_axis
-    start_hinge: OpenMaya.MVector = _matrix_axis(start_world_rot, hinge_axis)
-    start_other: OpenMaya.MVector = _matrix_axis(start_world_rot, other_axis)
+    start_hinge: OpenMaya.MVector = dcc.space.axis_vector(
+        start_world_rot, hinge_axis
+    )
+    start_other: OpenMaya.MVector = dcc.space.axis_vector(
+        start_world_rot, other_axis
+    )
 
     origin: OpenMaya.MVector = positions[0]
     span_vec: OpenMaya.MVector = positions[-1] - origin
-    plane_normal: OpenMaya.MVector = _plane_normal_from_axis(
+    plane_normal: OpenMaya.MVector = dcc.space.plane_normal_from_axis(
         span_vec, start_hinge, start_other
     )
 
@@ -4113,7 +3844,7 @@ def planarize_joint_chain(
             continue
         joint: str = resolved[0]
         with _unparented_children(joint), _unlocked_attributes([joint]):
-            _apply_world_position(joint, target_pos)
+            dcc.space.set_world_position(joint, target_pos)
 
     if orient:
         for idx, jnt_uuid in enumerate(chain_uuids[:-1]):
@@ -4127,7 +3858,7 @@ def planarize_joint_chain(
             if seg_vec.length() < 1e-6:
                 continue
 
-            target_world_rot: OpenMaya.MMatrix = _build_aim_matrix(
+            target_world_rot: OpenMaya.MMatrix = dcc.space.aim_matrix(
                 seg_vec,
                 plane_normal,
                 primary_axis=primary_axis,
@@ -4195,6 +3926,118 @@ def set_joint_draw_style(joints: list[str], draw_style: int) -> None:
 
     for joint in joints:
         safe_set_attr(f"{joint}.drawStyle", draw_style)
+
+
+def get_local_joint_orient(joint: str) -> tuple[float, float, float]:
+    """Returns the local jointOrient Euler angles of a joint.
+
+    Args:
+        joint (str): Target joint name or DAG path.
+
+    Returns:
+        tuple[float, float, float]: Local (X, Y, Z) jointOrient values.
+    """
+    raw_orient: tuple[float, float, float] = cmds.getAttr(
+        f"{joint}.jointOrient"
+    )[0]
+    return (
+        float(raw_orient[0]),
+        float(raw_orient[1]),
+        float(raw_orient[2]),
+    )
+
+
+def _ordered_joint_uuids(joints: list[str]) -> list[str]:
+    """Returns unique joint UUIDs ordered from shallowest to deepest.
+
+    Args:
+        joints (list[str]): Target joint names or DAG paths.
+
+    Returns:
+        list[str]: Unique joint UUIDs sorted in parent-before-child order.
+    """
+    if not joints:
+        return []
+
+    full_paths: list[str] = list(
+        dict.fromkeys(cmds.ls(*joints, type="joint", long=True) or [])
+    )
+    full_paths.sort(key=lambda path: path.count("|"))
+    return [cmds.ls(path, uuid=True)[0] for path in full_paths]
+
+
+def set_joint_orient_world(
+    joints: list[str],
+    world_rotation: OpenMaya.MMatrix,
+) -> None:
+    """Applies a world-space rotation matrix into each joint's jointOrient.
+
+    Processes joints from parent to child while preserving child world
+    transforms.
+
+    Args:
+        joints (list[str]): Target joint names or DAG paths.
+        world_rotation (OpenMaya.MMatrix): Desired world-space rotation matrix.
+    """
+    for jnt_uuid in _ordered_joint_uuids(joints):
+        resolved: list[str] = cmds.ls(jnt_uuid, long=True) or []
+        if not resolved:
+            continue
+        joint: str = resolved[0]
+        with _unparented_children(joint), _unlocked_attributes([joint]):
+            _apply_world_rotation_to_orient(joint, world_rotation)
+
+
+def set_joint_orient_local(
+    joints: list[str],
+    orient: tuple[float, float, float],
+) -> None:
+    """Applies local jointOrient Euler angles to each target joint.
+
+    Resets rotate and rotateAxis to zero and processes joints from parent to
+    child while preserving child world transforms.
+
+    Args:
+        joints (list[str]): Target joint names or DAG paths.
+        orient (tuple[float, float, float]): Local (X, Y, Z) jointOrient
+            values.
+    """
+    for jnt_uuid in _ordered_joint_uuids(joints):
+        resolved: list[str] = cmds.ls(jnt_uuid, long=True) or []
+        if not resolved:
+            continue
+        joint: str = resolved[0]
+        with _unparented_children(joint), _unlocked_attributes([joint]):
+            cmds.setAttr(f"{joint}.r", 0.0, 0.0, 0.0)
+            cmds.setAttr(f"{joint}.ra", 0.0, 0.0, 0.0)
+            cmds.setAttr(f"{joint}.jo", orient[0], orient[1], orient[2])
+
+
+def copy_joint_orient(
+    source: str,
+    targets: list[str],
+    world_space: bool = True,
+) -> None:
+    """Copies orientation from a source node to target joints.
+
+    Args:
+        source (str): Source joint or transform name or DAG path.
+        targets (list[str]): Destination joint names or DAG paths.
+        world_space (bool, optional): If True, matches world-space orientation;
+            if False, copies local jointOrient values. Defaults to True.
+
+    Raises:
+        ValueError: If world_space is False and source is not a joint.
+    """
+    if world_space:
+        set_joint_orient_world(targets, dcc.space.get_world_rotation(source))
+        return
+
+    if cmds.nodeType(source) != "joint":
+        raise ValueError(
+            f"Source node must be a joint for local space copy: {source}"
+        )
+    set_joint_orient_local(targets, get_local_joint_orient(source))
 
 
 def main(unique_id: str = "") -> None:
