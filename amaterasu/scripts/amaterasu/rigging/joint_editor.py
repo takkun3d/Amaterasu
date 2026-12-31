@@ -113,6 +113,7 @@ class Settings(framework.ToolSettings):
             divided joints (0: Chain, 1: Parallel).
         curve_divisions (framework.Variant[int]): Number of equal segments
             when creating a joint chain along a curve.
+        radius (framework.Variant[float]): Display radius to apply to joints.
         across (framework.Variant[int]): The mirror plane index
             (0: XY, 1: YZ, 2: XZ).
         function (framework.Variant[int]): The mirror function index
@@ -130,6 +131,7 @@ class Settings(framework.ToolSettings):
     divide_count: framework.Variant[int] = framework.Variant(2)
     divide_hierarchy: framework.Variant[int] = framework.Variant(0)
     curve_divisions: framework.Variant[int] = framework.Variant(4)
+    radius: framework.Variant[float] = framework.Variant(1.0)
     across: framework.Variant[int] = framework.Variant(1)
     function: framework.Variant[int] = framework.Variant(0)
     search: framework.Variant[str] = framework.Variant("_L_")
@@ -383,6 +385,68 @@ class CreateFromCurveWidget(QtWidgets.QWidget):
         self.__divisions.setValue(value)
 
 
+class SetRadiusWidget(QtWidgets.QWidget):
+    """Widget for setting the display radius of target joints.
+
+    Attributes:
+        apply_requested (QtCore.Signal): Emitted when the set radius button is
+            clicked.
+    """
+
+    apply_requested: QtCore.Signal = QtCore.Signal()
+
+    def __init__(
+        self,
+        parent: QtWidgets.QWidget | None = None,
+        flag: QtCore.Qt.WindowType = QtCore.Qt.WindowType.Widget,
+    ) -> None:
+        """Initializes the set radius widget.
+
+        Args:
+            parent (QtWidgets.QWidget | None, optional): The parent widget.
+                Defaults to None.
+            flag (QtCore.Qt.WindowType, optional): The Qt window flags.
+                Defaults to Widget.
+        """
+        super().__init__(parent, flag)
+
+        main_layout: QtWidgets.QVBoxLayout = QtWidgets.QVBoxLayout(self)
+        main_layout.setContentsMargins(0, 0, 0, 0)
+
+        form_layout: widgets.FormLayout = widgets.FormLayout(self)
+        form_layout.setContentsMargins(0, 0, 0, 0)
+        main_layout.addLayout(form_layout)
+
+        self.__radius: QtWidgets.QDoubleSpinBox = QtWidgets.QDoubleSpinBox(self)
+        self.__radius.setRange(0.0, 1000.0)
+        self.__radius.setSingleStep(0.1)
+        self.__radius.setDecimals(2)
+        self.__radius.setMinimumWidth(60)
+        form_layout.addRow(widgets.FormLabel("Radius"), self.__radius)
+
+        button: QtWidgets.QPushButton = QtWidgets.QPushButton(
+            "Set Radius", self
+        )
+        button.clicked.connect(self.apply_requested.emit)
+        main_layout.addWidget(button)
+
+    def radius(self) -> float:
+        """Returns the target joint display radius.
+
+        Returns:
+            float: The joint display radius value.
+        """
+        return self.__radius.value()
+
+    def set_radius(self, value: float) -> None:
+        """Sets the target joint display radius.
+
+        Args:
+            value (float): The joint display radius value to set.
+        """
+        self.__radius.setValue(value)
+
+
 class MirrorJointWidget(QtWidgets.QWidget):
     """Widget for mirroring joint hierarchies across a plane.
 
@@ -578,12 +642,12 @@ class UtilitiesWidget(QtWidgets.QWidget):
             "Fix Segment Scale Compensate",
             self.fix_segment_scale_compensate,
         )
-        self._add_icon_button(
-            row_1,
-            "a_one.png",
-            "Reset Radius to 1 (Selected hierarchy, or all if none selected)",
-            self.set_radius_to_one,
-        )
+        # self._add_icon_button(
+        #     row_1,
+        #     "a_one.png",
+        #     "Reset Radius to 1 (Selected hierarchy, or all if none selected)",
+        #     self.set_radius_to_one,
+        # )
         row_1.addStretch(True)
 
         # Row 2: Display, selection, and attribute lock utilities
@@ -827,17 +891,17 @@ class UtilitiesWidget(QtWidgets.QWidget):
 
         fix_segment_scale_compensate(joints)
 
-    @dcc.undo
-    def set_radius_to_one(self) -> None:
-        """Sets display radius to 1.0 for target joints or all scene joints."""
-        selection: list[str] = cmds.ls(selection=True, long=True)
-        joints: list[str] = resolve_target_joints(selection or None)
-        if not joints:
-            _logger.warning("No joints found.")
-            return
+    # @dcc.undo
+    # def set_radius_to_one(self) -> None:
+    #     """Sets display radius to 1.0 for target joints or all scene joints."""
+    #     selection: list[str] = cmds.ls(selection=True, long=True)
+    #     joints: list[str] = resolve_target_joints(selection or None)
+    #     if not joints:
+    #         _logger.warning("No joints found.")
+    #         return
 
-        for joint in joints:
-            safe_set_attr(f"{joint}.radius", 1.0)
+    #     for joint in joints:
+    #         safe_set_attr(f"{joint}.radius", 1.0)
 
     @dcc.undo
     def remove_color(self) -> None:
@@ -921,6 +985,7 @@ class MainWindow(framework.ToolWindow[Settings]):
         self.__create_from_selection: CreateFromSelectionWidget
         self.__divide_joint: DivideJointWidget
         self.__create_from_curve: CreateFromCurveWidget
+        self.__set_radius: SetRadiusWidget
         self.__mirror_joint: MirrorJointWidget
 
     def _create_tab_page(
@@ -975,6 +1040,9 @@ class MainWindow(framework.ToolWindow[Settings]):
             self.apply_create_from_curve
         )
 
+        self.__set_radius = SetRadiusWidget(parent)
+        self.__set_radius.apply_requested.connect(self.apply_set_radius)
+
         self.__mirror_joint = MirrorJointWidget(parent)
         self.__mirror_joint.apply_requested.connect(self.apply_mirror)
 
@@ -985,6 +1053,10 @@ class MainWindow(framework.ToolWindow[Settings]):
                 self.__create_from_curve,
             ),
             "Create",
+        )
+        self.__tab_widget.addTab(
+            self._create_tab_page(self.__set_radius),
+            "Edit",
         )
         self.__tab_widget.addTab(
             self._create_tab_page(self.__mirror_joint),
@@ -1021,6 +1093,10 @@ class MainWindow(framework.ToolWindow[Settings]):
         settings.curve_divisions.bind(
             setter=self.__create_from_curve.set_divisions,
             getter=self.__create_from_curve.divisions,
+        )
+        settings.radius.bind(
+            setter=self.__set_radius.set_radius,
+            getter=self.__set_radius.radius,
         )
         settings.across.bind(
             setter=self.__mirror_joint.set_across,
@@ -1241,6 +1317,23 @@ class MainWindow(framework.ToolWindow[Settings]):
             return
 
         cmds.select(*created, replace=True)
+
+    @dcc.undo
+    def apply_set_radius(self) -> None:
+        """Applies the configured display radius to selected or all joints."""
+        self.save_settings()
+
+        selection: list[str] = cmds.ls(selection=True, long=True)
+        joints: list[str] = resolve_target_joints(
+            selection or None,
+            include_hierarchy=False,
+        )
+        if not joints:
+            _logger.warning("No joints found.")
+            return
+
+        settings: Settings = self.tool_settings()
+        set_joint_radius(joints, settings.radius.value())
 
     @dcc.undo
     def apply_mirror(self) -> None:
@@ -3631,6 +3724,17 @@ def unify_joint_chain_orient(
             primary_axis,
             secondary_axis,
         )
+
+
+def set_joint_radius(joints: list[str], radius: float) -> None:
+    """Sets the display radius attribute on the given joints.
+
+    Args:
+        joints (list[str]): Target joint names or DAG paths.
+        radius (float): Display radius value to assign.
+    """
+    for joint in joints:
+        safe_set_attr(f"{joint}.radius", radius)
 
 
 def main(unique_id: str = "") -> None:
