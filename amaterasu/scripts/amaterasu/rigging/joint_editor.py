@@ -562,6 +562,12 @@ class UtilitiesWidget(QtWidgets.QWidget):
         )
         self._add_icon_button(
             row_1,
+            "a_unify_orient.png",
+            "Unify Chain Orient (Propagate secondary axis from selected root)",
+            self.unify_chain_orient,
+        )
+        self._add_icon_button(
+            row_1,
             "a_align_v.png",
             "Straighten Joint Chain (Select start and end joints)",
             self.straighten_joint_chain,
@@ -578,34 +584,30 @@ class UtilitiesWidget(QtWidgets.QWidget):
             "Reset Radius to 1 (Selected hierarchy, or all if none selected)",
             self.set_radius_to_one,
         )
-        self._add_icon_button(
-            row_1,
-            "a_remove_color.png",
-            "Remove Object Color (Selected hierarchy, or all if none selected)",
-            self.remove_color,
-        )
         row_1.addStretch(True)
 
-        # Row 2: Selection and attribute lock utilities
+        # Row 2: Display, selection, and attribute lock utilities
         row_2: QtWidgets.QHBoxLayout = QtWidgets.QHBoxLayout()
         layout.addLayout(row_2)
-        self._add_icon_button(
-            row_2,
-            "a_show_local_axis.png",
-            "Show Local Rotation Axes (Selected joints, or all if none selected)",
-            partial(self.set_display_local_axis, True),
-        )
-        self._add_icon_button(
-            row_2,
-            "a_hide_local_axis.png",
-            "Hide Local Rotation Axes (Selected joints, or all if none selected)",
-            partial(self.set_display_local_axis, False),
-        )
         self._add_icon_button(
             row_2,
             "a_select.png",
             "Select End Joints (Selected hierarchy, or all if none selected)",
             self.select_end_joints,
+        )
+        self._add_icon_button(
+            row_2,
+            "a_show_local_axis.png",
+            "Show Local Rotation Axes "
+            "(Selected joints, or all if none selected)",
+            partial(self.set_display_local_axis, True),
+        )
+        self._add_icon_button(
+            row_2,
+            "a_hide_local_axis.png",
+            "Hide Local Rotation Axes "
+            "(Selected joints, or all if none selected)",
+            partial(self.set_display_local_axis, False),
         )
         self._add_icon_button(
             row_2,
@@ -642,6 +644,12 @@ class UtilitiesWidget(QtWidgets.QWidget):
             "a_unlock.png",
             "Unlock and Show Joints",
             self.unlock_and_show,
+        )
+        self._add_icon_button(
+            row_2,
+            "a_remove_color.png",
+            "Remove Object Color (Selected hierarchy, or all if none selected)",
+            self.remove_color,
         )
         row_2.addStretch(True)
 
@@ -872,6 +880,17 @@ class UtilitiesWidget(QtWidgets.QWidget):
             return
 
         cmds.select(*end_joints, replace=True)
+
+    @dcc.undo
+    def unify_chain_orient(self) -> None:
+        """Unifies primary and secondary axes down selected joint chains."""
+        joints: list[str] = cmds.ls(selection=True, type="joint", long=True)
+        if not joints:
+            _logger.error("Select at least one root joint to unify.")
+            return
+
+        unify_joint_chain_orient(joints)
+        cmds.select(*joints, replace=True)
 
 
 class MainWindow(framework.ToolWindow[Settings]):
@@ -3437,6 +3456,181 @@ def create_joints_from_isoparm(
         prev_up = _matrix_axis(rot_mat, secondary_axis)
 
     return _build_joint_chain(positions, rotations)
+
+
+def _filter_root_nodes(nodes: list[str]) -> list[str]:
+    """Filters out nodes that are descendants of another node in the list.
+
+    Args:
+        nodes (list[str]): Full DAG paths to filter.
+
+    Returns:
+        list[str]: Top-most unique DAG paths preserving input order.
+    """
+    full_paths: list[str] = cmds.ls(*nodes, long=True) or []
+    path_set: set[str] = set(full_paths)
+    roots: list[str] = []
+    seen: set[str] = set()
+
+    for path in full_paths:
+        if path in seen:
+            continue
+        seen.add(path)
+
+        parts: list[str] = path.split("|")
+        has_selected_ancestor: bool = any(
+            "|".join(parts[:idx]) in path_set for idx in range(2, len(parts))
+        )
+        if not has_selected_ancestor:
+            roots.append(path)
+
+    return roots
+
+
+def _transport_up_vector(
+    prev_aim: OpenMaya.MVector,
+    prev_up: OpenMaya.MVector,
+    curr_aim: OpenMaya.MVector,
+) -> OpenMaya.MVector:
+    """Transports an up vector smoothly from prev_aim to curr_aim.
+
+    Uses minimal-rotation quaternion transport, keeping prev_up unchanged when
+    the two aim vectors are nearly opposite to avoid arbitrary 180-degree
+    flipping.
+
+    Args:
+        prev_aim (OpenMaya.MVector): Previous unit primary axis vector.
+        prev_up (OpenMaya.MVector): Previous unit secondary axis vector.
+        curr_aim (OpenMaya.MVector): Target unit primary axis vector.
+
+    Returns:
+        OpenMaya.MVector: Transported reference up vector.
+    """
+    dot: float = float(prev_aim * curr_aim)  # type: ignore
+    if dot < -1.0 + 1e-5:
+        return prev_up
+
+    transport: OpenMaya.MQuaternion = prev_aim.rotateTo(curr_aim)
+    return prev_up.rotateBy(transport)  # type: ignore
+
+
+def _unify_joint_hierarchy(
+    joint_uuid: str,
+    prev_aim: OpenMaya.MVector | None,
+    prev_up: OpenMaya.MVector | None,
+    primary_axis: int,
+    secondary_axis: int,
+) -> None:
+    """Recursively aligns primary and secondary axes down a joint hierarchy.
+
+    Args:
+        joint_uuid (str): UUID of the current joint node.
+        prev_aim (OpenMaya.MVector | None): Parent's unit primary axis vector,
+            or None for the chain root.
+        prev_up (OpenMaya.MVector | None): Parent's unit secondary axis vector,
+            or None for the chain root.
+        primary_axis (int): Primary aim axis index.
+        secondary_axis (int): Secondary up axis index.
+    """
+    resolved: list[str] = cmds.ls(joint_uuid, long=True) or []
+    if not resolved:
+        return
+
+    joint: str = resolved[0]
+    child_joints: list[str] = (
+        cmds.listRelatives(joint, children=True, fullPath=True, type="joint")
+        or []
+    )
+    if not child_joints:
+        if prev_aim is not None:
+            set_same_as_parent([joint])
+        return
+
+    child_uuids: list[str] = [
+        cmds.ls(child, uuid=True)[0] for child in child_joints
+    ]
+
+    curr_world_rot: OpenMaya.MMatrix = _rotation_matrix(
+        dcc.node.to_dag_path(joint).inclusiveMatrix()
+    )
+    aim_vec: OpenMaya.MVector = _world_position(
+        child_joints[0]
+    ) - _world_position(joint)
+
+    if aim_vec.length() >= 1e-6:
+        curr_aim: OpenMaya.MVector = aim_vec.normal()
+        if prev_aim is None or prev_up is None:
+            curr_up: OpenMaya.MVector = _matrix_axis(
+                curr_world_rot, secondary_axis
+            )
+        else:
+            curr_up = _transport_up_vector(prev_aim, prev_up, curr_aim)
+
+        target_world_rot: OpenMaya.MMatrix = _build_aim_matrix(
+            curr_aim, curr_up, primary_axis, secondary_axis
+        )
+        with _unparented_children(joint), _unlocked_attributes([joint]):
+            _apply_world_rotation_to_orient(joint, target_world_rot)
+
+        next_aim: OpenMaya.MVector = _matrix_axis(
+            target_world_rot, primary_axis
+        )
+        next_up: OpenMaya.MVector = _matrix_axis(
+            target_world_rot, secondary_axis
+        )
+    else:
+        next_aim = (
+            prev_aim
+            if prev_aim is not None
+            else _matrix_axis(curr_world_rot, primary_axis)
+        )
+        next_up = (
+            prev_up
+            if prev_up is not None
+            else _matrix_axis(curr_world_rot, secondary_axis)
+        )
+
+    for child_uuid in child_uuids:
+        _unify_joint_hierarchy(
+            child_uuid,
+            next_aim,
+            next_up,
+            primary_axis,
+            secondary_axis,
+        )
+
+
+def unify_joint_chain_orient(
+    joints: list[str],
+    primary_axis: int = AXIS_X,
+    secondary_axis: int = AXIS_Y,
+) -> None:
+    """Unifies primary and secondary axis orientations down joint chains.
+
+    Starts from each selected root joint's current secondary axis, aims each
+    joint toward its first child joint, and propagates the secondary axis
+    recursively via parallel transport. Leaf joints are aligned to their
+    parent.
+
+    Args:
+        joints (list[str]): Root joint names or DAG paths.
+        primary_axis (int, optional): Primary aim axis index.
+            Defaults to AXIS_X.
+        secondary_axis (int, optional): Secondary up axis index.
+            Defaults to AXIS_Y.
+    """
+    roots: list[str] = _filter_root_nodes(joints)
+    root_uuids: list[str] = [
+        cmds.ls(root, uuid=True)[0] for root in roots if cmds.objExists(root)
+    ]
+    for root_uuid in root_uuids:
+        _unify_joint_hierarchy(
+            root_uuid,
+            None,
+            None,
+            primary_axis,
+            secondary_axis,
+        )
 
 
 def main(unique_id: str = "") -> None:
