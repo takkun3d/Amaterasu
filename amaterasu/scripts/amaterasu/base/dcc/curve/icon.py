@@ -85,7 +85,7 @@ def generate_curve_icon(
     node_name: str,
     save_path: pathlib.Path | str,
     size: int = 64,
-    padding: float = 8.0,
+    padding: float = 6.0,  # 8.0
 ) -> bool:
     """Generates a 2D or 3D isometric PNG icon from a Maya NURBS curve.
 
@@ -95,7 +95,7 @@ def generate_curve_icon(
         size (int, optional): Width and height of the square icon in pixels.
             Defaults to 64.
         padding (float, optional): Margin around the drawn curve in pixels.
-            Defaults to 8.0.
+            Defaults to 6.0.
 
     Returns:
         bool: True if the icon was generated and saved, False otherwise.
@@ -183,8 +183,8 @@ def generate_curve_icon(
     painter: QtGui.QPainter = QtGui.QPainter(pixmap)
     painter.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
 
-    pen: QtGui.QPen = QtGui.QPen(QtGui.QColor("#7bb9d4"))
-    pen.setWidth(2)
+    pen: QtGui.QPen = QtGui.QPen(QtGui.QColor("#bdbdbd"))
+    pen.setWidth(3)  # 2
     pen.setCapStyle(QtCore.Qt.PenCapStyle.RoundCap)
     pen.setJoinStyle(QtCore.Qt.PenJoinStyle.RoundJoin)
     painter.setPen(pen)
@@ -202,39 +202,39 @@ def generate_curve_icon(
         painter.drawPolyline(polygon)
 
     # Draw 2D / 3D badge in the bottom-right corner
-    is_3d: bool = (
-        (size_x >= epsilon) and (size_y >= epsilon) and (size_z >= epsilon)
-    )
-    label_text: str = "3D" if is_3d else "2D"
+    # is_3d: bool = (
+    #     (size_x >= epsilon) and (size_y >= epsilon) and (size_z >= epsilon)
+    # )
+    # label_text: str = "3D" if is_3d else "2D"
 
-    font: QtGui.QFont = painter.font()
-    font.setPixelSize(12)
-    font.setBold(True)
-    painter.setFont(font)
+    # font: QtGui.QFont = painter.font()
+    # font.setPixelSize(12)
+    # font.setBold(True)
+    # painter.setFont(font)
 
-    metrics: QtGui.QFontMetrics = painter.fontMetrics()
-    text_width: int = metrics.boundingRect(label_text).width()
-    text_height: int = metrics.height()
+    # metrics: QtGui.QFontMetrics = painter.fontMetrics()
+    # text_width: int = metrics.boundingRect(label_text).width()
+    # text_height: int = metrics.height()
 
-    badge_w: int = text_width + 8
-    badge_h: int = text_height + 4
-    margin: int = 4
-    badge_x: int = size - badge_w - margin
-    badge_y: int = size - badge_h - margin
+    # badge_w: int = text_width + 8
+    # badge_h: int = text_height + 4
+    # margin: int = 4
+    # badge_x: int = size - badge_w - margin
+    # badge_y: int = size - badge_h - margin
 
-    painter.setPen(QtCore.Qt.PenStyle.NoPen)
-    painter.setBrush(QtGui.QColor(0, 0, 0, 150))
-    painter.drawRoundedRect(badge_x, badge_y, badge_w, badge_h, 4, 4)
+    # painter.setPen(QtCore.Qt.PenStyle.NoPen)
+    # painter.setBrush(QtGui.QColor(0, 0, 0, 150))
+    # painter.drawRoundedRect(badge_x, badge_y, badge_w, badge_h, 4, 4)
 
-    painter.setPen(QtGui.QColor(255, 255, 255, 230))
-    painter.drawText(
-        badge_x,
-        badge_y,
-        badge_w,
-        badge_h,
-        QtCore.Qt.AlignmentFlag.AlignCenter,
-        label_text,
-    )
+    # painter.setPen(QtGui.QColor(255, 255, 255, 230))
+    # painter.drawText(
+    #     badge_x,
+    #     badge_y,
+    #     badge_w,
+    #     badge_h,
+    #     QtCore.Qt.AlignmentFlag.AlignCenter,
+    #     label_text,
+    # )
     painter.end()
 
     output_path: pathlib.Path = pathlib.Path(save_path)

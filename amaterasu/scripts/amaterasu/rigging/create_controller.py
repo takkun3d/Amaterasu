@@ -38,10 +38,20 @@ _logger: utils.Logger = utils.get_logger(__product__)
 SYSTEM_PRESET_DIR: pathlib.Path = env.RESOURCE_PATH / "controller"
 USER_PRESET_DIR: pathlib.Path = env.USER_DATA_DIR / "create_controller"
 
-ICON_SIZE: QtCore.QSize = QtCore.QSize(48, 48)
-GRID_SIZE: QtCore.QSize = QtCore.QSize(56, 56)
+ICON_SIZE: QtCore.QSize = QtCore.QSize(32, 32)
+GRID_SIZE: QtCore.QSize = QtCore.QSize(35, 35)
+TOOLBAR_ICON_SIZE: QtCore.QSize = QtCore.QSize(20, 20)
+FAVORITE_BADGE_SIZE: QtCore.QSize = QtCore.QSize(12, 12)
 COLOR_BUTTON_SIZE: QtCore.QSize = QtCore.QSize(68, 16)
 DEFAULT_NAME: str = "controller"
+
+ICON_STAR_ON: str = "view/a_star_on.png"
+ICON_STAR_OFF: str = "view/a_star_off.png"
+ICON_STAR_HOLD: str = "view/a_star_hold.png"
+ICON_ADD: str = "view/a_add.png"
+
+USER_BADGE_SIZE: int = 12
+USER_BADGE_LABEL: str = "U"
 
 FILTER_ALL: int = 0
 FILTER_SYSTEM: int = 1
@@ -179,17 +189,17 @@ class ShapeListWidget(QtWidgets.QWidget):
         self.__search.textChanged.connect(self._apply_filter)
         toolbar.addWidget(self.__search, 1)
 
-        self.__favorite_filter: QtWidgets.QPushButton = QtWidgets.QPushButton(
-            "★", self
-        )
+        self.__favorite_filter: widgets.IconButton = widgets.IconButton(self)
+        self.__favorite_filter.set_icon(ICON_STAR_OFF)
+        self.__favorite_filter.setIconSize(TOOLBAR_ICON_SIZE)
         self.__favorite_filter.setCheckable(True)
-        self.__favorite_filter.setFixedWidth(26)
         self.__favorite_filter.setToolTip("Show Favorites Only")
-        self.__favorite_filter.toggled.connect(self._apply_filter)
+        self.__favorite_filter.toggled.connect(self._on_favorite_filter_toggled)
         toolbar.addWidget(self.__favorite_filter)
 
-        save_button: QtWidgets.QPushButton = QtWidgets.QPushButton("+", self)
-        save_button.setFixedWidth(26)
+        save_button: widgets.IconButton = widgets.IconButton(self)
+        save_button.set_icon(ICON_ADD)
+        save_button.setIconSize(TOOLBAR_ICON_SIZE)
         save_button.setToolTip("Save Selected Curve as Preset")
         save_button.clicked.connect(self.save_preset_requested.emit)
         toolbar.addWidget(save_button)
@@ -212,6 +222,17 @@ class ShapeListWidget(QtWidgets.QWidget):
         )
         self.__view.setModel(self.__model)
         layout.addWidget(self.__view)
+
+    def _on_favorite_filter_toggled(self, checked: bool) -> None:
+        """Updates the favorite filter icon and reapplies list filtering.
+
+        Args:
+            checked (bool): True when filtering to favorites only.
+        """
+        # self.__favorite_filter.set_icon(
+        #     ICON_STAR_ON if checked else ICON_STAR_OFF
+        # )
+        self._apply_filter()
 
     def _apply_filter(self) -> None:
         """Filters visible preset items by source, keyword, and favorites."""
@@ -1578,24 +1599,41 @@ def _build_preset_icon(
             painter.drawPixmap(pos_x, pos_y, scaled)
 
     if is_favorite:
-        font: QtGui.QFont = painter.font()
-        font.setPixelSize(11)
-        painter.setFont(font)
-        painter.setPen(QtGui.QColor("#f5c542"))
-        painter.drawText(
-            2,
-            0,
-            14,
-            14,
-            QtCore.Qt.AlignmentFlag.AlignLeft
-            | QtCore.Qt.AlignmentFlag.AlignTop,
-            "★",
+        star_src: QtGui.QPixmap = QtGui.QPixmap(
+            dcc.get_icon_path(ICON_STAR_HOLD)
         )
+        if not star_src.isNull():
+            scaled_star: QtGui.QPixmap = star_src.scaled(
+                FAVORITE_BADGE_SIZE,
+                QtCore.Qt.AspectRatioMode.KeepAspectRatio,
+                QtCore.Qt.TransformationMode.SmoothTransformation,
+            )
+            painter.drawPixmap(1, 1, scaled_star)
 
     if preset.is_user:
+        badge_size: int = USER_BADGE_SIZE
+        margin: int = 1
+        badge_rect: QtCore.QRect = QtCore.QRect(
+            size - badge_size - margin,
+            size - badge_size - margin,
+            badge_size,
+            badge_size,
+        )
+
         painter.setPen(QtCore.Qt.PenStyle.NoPen)
-        painter.setBrush(QtGui.QColor("#6bd475"))
-        painter.drawEllipse(size - 9, 3, 6, 6)
+        painter.setBrush(QtGui.QColor(0, 0, 0, 170))
+        painter.drawRoundedRect(badge_rect, 2, 2)
+
+        font: QtGui.QFont = painter.font()
+        font.setPixelSize(9)
+        font.setBold(True)
+        painter.setFont(font)
+        painter.setPen(QtGui.QColor(255, 255, 255, 235))
+        painter.drawText(
+            badge_rect,
+            QtCore.Qt.AlignmentFlag.AlignCenter,
+            USER_BADGE_LABEL,
+        )
 
     painter.end()
     return QtGui.QIcon(pixmap)
