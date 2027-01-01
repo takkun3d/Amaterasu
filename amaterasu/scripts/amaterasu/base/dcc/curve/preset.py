@@ -19,31 +19,76 @@
 # SOFTWARE.
 """Provides predefined NURBS curve shapes and data structures.
 
-This module contains the `CurveData` type definition and various coordinate
-presets used to generate controller shapes (e.g., ROOT, CAMERA, GRID).
+This module contains the `CurveData` and `CurvePreset` type definitions and
+various coordinate presets used to generate controller shapes (e.g., ROOT,
+CAMERA, GRID).
 """
 
 from __future__ import annotations
 
-from typing import TypedDict
+from collections.abc import Sequence
+import pathlib
+from typing import NamedTuple, TypedDict
 
 
 class CurveData(TypedDict, total=False):
     """Data structure defining the properties of a single NURBS curve.
 
+    Supports both legacy boolean `periodic` flags and Maya NURBS `form`
+    enums (0: Open, 1: Closed, 2: Periodic).
+
     Attributes:
-        degree (int): The degree of the NURBS curve (e.g., 1 for linear, 3 for cubic).
-        points (list[list[float]]): A list of XYZ coordinates for the control vertices.
-        knots (list[int] | None, optional): The knot vector array.
-            If None, it will be automatically generated.
-        periodic (bool, optional): True if the curve should be closed (periodic),
-            False if open.
+        degree (int): The degree of the NURBS curve (e.g., 1 for linear, 3 for
+            cubic).
+        points (list[list[float]]): A list of XYZ coordinates for the control
+            vertices in local space.
+        knots (Sequence[float] | None, optional): The knot vector array. If
+            None, it will be automatically generated.
+        periodic (bool, optional): True if the curve should be periodic, False
+            if open.
+        form (int, optional): The form of the curve
+            (0: Open, 1: Closed, 2: Periodic).
     """
 
     degree: int
     points: list[list[float]]
-    knots: list[int] | None
+    knots: Sequence[float] | None
     periodic: bool
+    form: int
+
+
+class CurvePreset(NamedTuple):
+    """Metadata describing a stored NURBS curve preset.
+
+    Attributes:
+        preset_id (str): Unique identifier prefixed with source scope
+            (e.g., "system:circle" or "user:my_ctrl").
+        name (str): Display name and base filename of the preset.
+        json_path (pathlib.Path): Path to the JSON geometry file.
+        icon_path (pathlib.Path): Path to the accompanying PNG icon file.
+        is_user (bool): True if stored in the user preset directory, False if
+            built-in.
+    """
+
+    preset_id: str
+    name: str
+    json_path: pathlib.Path
+    icon_path: pathlib.Path
+    is_user: bool
+
+
+def make_preset_id(name: str, is_user: bool) -> str:
+    """Builds a scoped unique identifier for a curve preset.
+
+    Args:
+        name (str): The preset name.
+        is_user (bool): True for a user preset, False for a system preset.
+
+    Returns:
+        str: Scoped preset identifier ("user:<name>" or "system:<name>").
+    """
+    scope: str = "user" if is_user else "system"
+    return f"{scope}:{name}"
 
 
 ROOT: list[CurveData] = [

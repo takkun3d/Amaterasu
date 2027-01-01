@@ -23,7 +23,14 @@ This package contains data structures, predefined curve presets, and functions
 to create complex NURBS curve shapes used for rigging and UI elements.
 """
 
-from amaterasu.base.dcc.curve.create import create_curve, create_spherical_grid
+from __future__ import annotations
+
+from amaterasu.base.dcc.curve.create import (
+    create_curve,
+    create_spherical_grid,
+    replace_shapes,
+)
+from amaterasu.base.dcc.curve.icon import generate_curve_icon
 from amaterasu.base.dcc.curve.preset import (
     AIM_TARGET,
     BODY,
@@ -37,11 +44,22 @@ from amaterasu.base.dcc.curve.preset import (
     ROOT,
     SETTING,
     CurveData,
+    CurvePreset,
+    make_preset_id,
 )
 from amaterasu.base.dcc.curve.query import (
     initial_up_vector,
     normal_at_param,
     resolve_curves,
+)
+from amaterasu.base.dcc.curve.serialize import (
+    delete_curve_preset,
+    extract_curve_data,
+    is_valid_preset_name,
+    list_curve_presets,
+    load_curve_preset,
+    rename_curve_preset,
+    save_curve_preset,
 )
 
 __all__: list[str] = [
@@ -57,9 +75,20 @@ __all__: list[str] = [
     "ROOT",
     "SETTING",
     "CurveData",
+    "CurvePreset",
     "create_curve",
     "create_spherical_grid",
+    "delete_curve_preset",
+    "extract_curve_data",
+    "generate_curve_icon",
     "initial_up_vector",
+    "is_valid_preset_name",
+    "list_curve_presets",
+    "load_curve_preset",
+    "make_preset_id",
     "normal_at_param",
+    "rename_curve_preset",
+    "replace_shapes",
     "resolve_curves",
+    "save_curve_preset",
 ]
