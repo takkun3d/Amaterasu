@@ -646,13 +646,13 @@ class TransformShapeWidget(QtWidgets.QWidget):
     """Widget for scaling and rotating controller curve CVs in local space.
 
     Attributes:
-        scale_requested (QtCore.Signal): Emitted when the scale button is
-            clicked.
+        scale_requested (QtCore.Signal): Emitted with True to scale up or
+            False to scale down when a scale button is clicked.
         rotate_requested (QtCore.Signal): Emitted with (rx, ry, rz) degrees
             when a 90-degree rotation button is clicked.
     """
 
-    scale_requested: QtCore.Signal = QtCore.Signal()
+    scale_requested: QtCore.Signal = QtCore.Signal(bool)
     rotate_requested: QtCore.Signal = QtCore.Signal(float, float, float)
 
     def __init__(
@@ -681,17 +681,25 @@ class TransformShapeWidget(QtWidgets.QWidget):
         scale_layout.setContentsMargins(0, 0, 0, 0)
 
         self.__scale: QtWidgets.QDoubleSpinBox = QtWidgets.QDoubleSpinBox(self)
-        self.__scale.setRange(0.01, 100.0)
+        self.__scale.setRange(1.01, 100.0)
         self.__scale.setSingleStep(0.1)
         self.__scale.setDecimals(2)
         self.__scale.setMinimumWidth(70)
         scale_layout.addWidget(self.__scale)
 
-        scale_button: QtWidgets.QPushButton = QtWidgets.QPushButton(
-            "Scale CVs", self
+        scale_down_button: QtWidgets.QPushButton = QtWidgets.QPushButton(
+            "-", self
         )
-        scale_button.clicked.connect(self.scale_requested.emit)
-        scale_layout.addWidget(scale_button)
+        scale_down_button.setToolTip("Scale Down CVs (1 / factor)")
+        scale_down_button.clicked.connect(self._emit_scale_down)
+        scale_layout.addWidget(scale_down_button)
+
+        scale_up_button: QtWidgets.QPushButton = QtWidgets.QPushButton(
+            "+", self
+        )
+        scale_up_button.setToolTip("Scale Up CVs (x factor)")
+        scale_up_button.clicked.connect(self._emit_scale_up)
+        scale_layout.addWidget(scale_up_button)
 
         form_layout.addRow(widgets.FormLabel("Scale"), scale_layout)
 
@@ -708,6 +716,14 @@ class TransformShapeWidget(QtWidgets.QWidget):
             rotate_layout.addWidget(button)
 
         form_layout.addRow(widgets.FormLabel("Rotate"), rotate_layout)
+
+    def _emit_scale_down(self) -> None:
+        """Emits a scale-down request."""
+        self.scale_requested.emit(False)
+
+    def _emit_scale_up(self) -> None:
+        """Emits a scale-up request."""
+        self.scale_requested.emit(True)
 
     def scale_factor(self) -> float:
         """Returns the configured uniform CV scale factor.
@@ -1452,8 +1468,13 @@ class MainWindow(framework.ToolWindow[Settings]):
         _logger.info("Deleted preset: %s", preset.name)
 
     @dcc.undo
-    def apply_scale_cvs(self) -> None:
-        """Scales curve CVs of selected transforms around their local origin."""
+    def apply_scale_cvs(self, scale_up: bool = True) -> None:
+        """Scales curve CVs of selected transforms around their local pivot.
+
+        Args:
+            scale_up (bool, optional): True to multiply by the configured
+                scale factor, False to divide by it. Defaults to True.
+        """
         self.save_settings()
 
         selection: list[str] = cmds.ls(
@@ -1464,8 +1485,12 @@ class MainWindow(framework.ToolWindow[Settings]):
             return
 
         factor: float = self.tool_settings().edit_scale.value()
+        if factor <= 0.0:
+            return
+
+        scale_value: float = factor if scale_up else (1.0 / factor)
         for node in selection:
-            _scale_curve_cvs(node, factor)
+            _scale_curve_cvs(node, scale_value)
 
         _logger.info("Done.")
 
@@ -1717,7 +1742,7 @@ def _resolve_target_matrices(
 
 
 def _scale_curve_cvs(node_name: str, radius: float) -> None:
-    """Uniformly scales curve CVs around the local origin.
+    """Uniformly scales curve CVs around the transform's rotate pivot.
 
     Args:
         node_name (str): The controller transform node name or DAG path.
@@ -1726,19 +1751,21 @@ def _scale_curve_cvs(node_name: str, radius: float) -> None:
     if radius == 1.0:
         return
 
-    shapes: list[str] = (
-        cmds.listRelatives(node_name, shapes=True, fullPath=True) or []
-    )
-    for shape in shapes:
-        if cmds.nodeType(shape) != "nurbsCurve":
-            continue
+    shapes: list[str] = dcc.curve.resolve_curves([node_name])
+    if not shapes:
+        return
 
+    pivot: list[float] = cmds.xform(
+        node_name, query=True, worldSpace=True, rotatePivot=True
+    )
+    pivot_pos: tuple[float, float, float] = (pivot[0], pivot[1], pivot[2])
+    for shape in shapes:
         cmds.scale(
             radius,
             radius,
             radius,
             f"{shape}.cv[*]",
-            pivot=(0.0, 0.0, 0.0),
+            pivot=pivot_pos,
             objectSpace=True,
             relative=True,
         )
@@ -1750,7 +1777,7 @@ def _rotate_curve_cvs(
     ry: float,
     rz: float,
 ) -> None:
-    """Rotates curve CVs around the local origin.
+    """Rotates curve CVs around the transform's rotate pivot.
 
     Args:
         node_name (str): The controller transform node name or DAG path.
@@ -1758,19 +1785,21 @@ def _rotate_curve_cvs(
         ry (float): Rotation angle around local Y in degrees.
         rz (float): Rotation angle around local Z in degrees.
     """
-    shapes: list[str] = (
-        cmds.listRelatives(node_name, shapes=True, fullPath=True) or []
-    )
-    for shape in shapes:
-        if cmds.nodeType(shape) != "nurbsCurve":
-            continue
+    shapes: list[str] = dcc.curve.resolve_curves([node_name])
+    if not shapes:
+        return
 
+    pivot: list[float] = cmds.xform(
+        node_name, query=True, worldSpace=True, rotatePivot=True
+    )
+    pivot_pos: tuple[float, float, float] = (pivot[0], pivot[1], pivot[2])
+    for shape in shapes:
         cmds.rotate(
             rx,
             ry,
             rz,
             f"{shape}.cv[*]",
-            pivot=(0.0, 0.0, 0.0),
+            pivot=pivot_pos,
             objectSpace=True,
             relative=True,
         )
