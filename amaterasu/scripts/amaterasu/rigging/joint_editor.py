@@ -1,1191 +1,1742 @@
-# ==============================================================================
+# Copyright (c) 2014-2026 takkun (takkun3d). Released under the MIT License.
 #
-# Joint Editor
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
 #
-# ==============================================================================
+# The above copyright notice and this permission notice shall be included in all
+# copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+"""Provides tools to create, orient, mirror, lock, and manage Maya joints."""
+
 from __future__ import annotations
-from typing import TYPE_CHECKING, Any
+
 from functools import partial
-from itertools import product
+from typing import Any
 
-try:
-    from PySide2.QtCore import Qt, QSize
-    from PySide2.QtWidgets import (
-        QWidget,
-        QHBoxLayout,
-        QVBoxLayout,
-        QGridLayout,
-        QLabel,
-        QLineEdit,
-        QPushButton,
-    )
-
-except ImportError:
-    if not TYPE_CHECKING:
-        from PySide6.QtCore import Qt, QSize
-        from PySide6.QtWidgets import (
-            QWidget,
-            QHBoxLayout,
-            QVBoxLayout,
-            QGridLayout,
-            QLabel,
-            QLineEdit,
-            QPushButton,
-        )
 from maya import cmds
-from ..lib import logger, parser, utility, widgets
-
-
-# ==============================================================================
-#
-# Variables
-#
-# ==============================================================================
-__product__: str = 'Joint Editor'
-__version__: str = '1.30'
-__doc__ = 'his tool helps to edit joint.'
-__copyright__ = (
-    'Copyright (c) 2014-2026 takkun (takkun3d). Released under the MIT License.'
-)
-_logger: logger.Logger = logger.get_logger(__product__)
-
-ICON_SIZE: QSize = QSize(24, 24)
-
-
-# ==============================================================================
-#
-# Classes
-#
-# ==============================================================================
-class Settings(parser.ToolSettings):
-    '''Settings for tool.'''
-
-    window_geo: parser.Variant[str] = parser.Variant('')
-    across: parser.Variant[int] = parser.Variant(1)
-    function: parser.Variant[int] = parser.Variant(0)
-    search: parser.Variant[str] = parser.Variant('_L_')
-    replace: parser.Variant[str] = parser.Variant('_R_')
-
-
-class Axis:
-    '''Axis'''
-
-    X: int = 0
-    Y: int = 1
-    Z: int = 2
-
-    @staticmethod
-    def vector(axis: int) -> list[float]:
-        '''Return vector as list.'''
-        if axis == Axis.X:
-            return [1, 0, 0]
-
-        elif axis == Axis.Y:
-            return [0, 1, 0]
-
-        elif axis == Axis.Z:
-            return [0, 0, 1]
-
-        return []
-
-
-class Node:
-    '''Node'''
-
-    def __init__(self, name: str) -> None:
-        '''Initialize'''
-        self.__name: str = name
-        self.__locked_attrs: list[str] = []
-
-    def name(self) -> str:
-        '''Return name'''
-        return self.__name
-
-    def save_lock_status(self) -> None:
-        '''Save lock status'''
-        temp = cmds.listAttr(self.__name, locked=True)
-        if not temp:
-            temp = []
-        self.__locked_attrs = temp
-
-    def unlock_all_attribute(self) -> None:
-        '''Unlock all attribute'''
-        self.save_lock_status()
-        for attr in self.__locked_attrs:
-            cmds.setAttr(f'{self.__name}.{attr}', lock=False)
-
-    def restore_lock_status(self) -> None:
-        '''Restore lock status.'''
-        for attr in self.__locked_attrs:
-            cmds.setAttr(f'{self.__name}.{attr}', lock=True)
-
-    def get_children(self, ad: bool = False) -> list[Node]:
-        '''Return children nodes.'''
-        children: list[str] = (
-            cmds.listRelatives(
-                self.__name, children=True, allDescendents=ad, path=True
-            )
-            or []
-        )
-        if not children:
-            children = []
-
-        result: list[Node] = []
-        for child in children:
-            result.append(Node(child))
-
-        return result
-
-    def get_all_children(self) -> list[Node]:
-        '''Return all children nodes.'''
-        return self.get_children(ad=True)
-
-    def set_parent(self, parent: str = '') -> None:
-        '''Set parent.'''
-        self.unlock_all_attribute()
-        if parent == '':
-            self.__name = cmds.parent(self.__name, w=True)[0]
-        else:
-            self.__name = cmds.parent(self.__name, parent)[0]
-        self.restore_lock_status()
-
-    def lock_attribute(self, attr: str, keyable: bool = False) -> None:
-        '''Lock attribute.'''
-        cmds.setAttr(f'{self.__name}.{attr}', lock=True, keyable=keyable)
-
-    def unlock_attribute(self, attr: str, keyable: bool = True) -> None:
-        '''Unlock attribute.'''
-        cmds.setAttr(f'{self.__name}.{attr}', lock=False, keyable=keyable)
-
-    def set_attr(
-        self, attr: str, *args: list[Any], **kwargs: dict[str, Any]
-    ) -> None:
-        '''Set value'''
-        plug: str = f'{self.__name}.{attr}'
-        is_locked: bool = cmds.getAttr(plug, lock=True)
-        if is_locked:
-            cmds.setAttr(plug, lock=False)
-
-        cmds.setAttr(plug, *args, **kwargs)
-
-        if is_locked:
-            cmds.setAttr(plug, lock=True)
-
-
-class Joint(Node):
-    '''Joint'''
-
-    def __init__(self, name: str) -> None:
-        '''Initialize'''
-        super().__init__(name)
-
-        self.__name: str = name
-        self.__primary: int = Axis.X
-        self.__secondary: int = Axis.Y
-        self.__children: list[Node] = []
-
-    def set_primary(self, axis: int) -> None:
-        '''Set primary axis.'''
-        self.__primary = axis
-
-    def set_secondary(self, axis: int) -> None:
-        '''Set secondary axis.'''
-        self.__secondary = axis
-
-    def set_joint_orient(self, value: list[float] | None = None) -> None:
-        '''Set joint orient.'''
-        if value is None:
-            value = [0, 0, 0]
-
-        self.unparent_children()
-        self.unlock_all_attribute()
-        cmds.setAttr(f'{self.__name}.jo', *value)
-        self.restore_unparented_children()
-        self.restore_lock_status()
-
-    def get_primary_vector(self, is_reverse: bool = False) -> list[float]:
-        '''Return primary vector.'''
-        vec: list[float] = [0.0, 0.0, 0.0]
-        vec[self.__primary] = 1.0
-        if is_reverse:
-            vec[self.__primary] = -1.0
-
-        return vec
-
-    def get_secondary_vector(self, is_reverse: bool = False) -> list[float]:
-        '''Return secondary vector.'''
-        vec: list[float] = [0.0, 0.0, 0.0]
-        vec[self.__secondary] = 1.0
-        if is_reverse:
-            vec[self.__secondary] = -1.0
-
-        return vec
-
-    def aim_at_child(self) -> None:
-        '''Aim at child.'''
-        children: list[Node] = self.get_children()
-        if not children:
-            return
-
-        self.unparent_children()
-
-        up_object = cmds.createNode('transform', parent=self.__name)
-        cmds.setAttr(f'{up_object}.t', *self.get_secondary_vector())
-        cmds.parent(up_object, world=True)
-
-        self.unlock_all_attribute()
-        aim_const: str = cmds.aimConstraint(
-            self.__children[0].name(),
-            self.__name,
-            aimVector=self.get_primary_vector(),
-            upVector=self.get_secondary_vector(),
-            worldUpObject=up_object,
-            worldUpType='object',
-            weight=1,
-        )
-        cmds.delete(aim_const, up_object)
-        cmds.makeIdentity(
-            self.__name,
-            apply=True,
-            translate=False,
-            rotate=True,
-            scale=True,
-            normal=False,
-        )
-
-        self.restore_unparented_children()
-        self.restore_lock_status()
-
-    def unparent_children(self) -> None:
-        '''Unparent children.'''
-        self.__children = self.get_children()
-        for child in self.__children:
-            child.set_parent()
-
-    def restore_unparented_children(self) -> None:
-        '''Restore unparent children.'''
-        for child in self.__children:
-            child.set_parent(self.__name)
-
-    def reverse_primary_axis(self) -> None:
-        '''Reverse primary axis.'''
-        self.unparent_children()
-
-        aim_object: str = cmds.createNode('transform', parent=self.__name)
-        cmds.setAttr(f'{aim_object}.t', *self.get_primary_vector(1))
-        cmds.parent(aim_object, world=True)
-
-        up_object: str = cmds.createNode('transform', parent=self.__name)
-        cmds.setAttr(f'{up_object}.t', *self.get_secondary_vector())
-        cmds.parent(up_object, world=True)
-
-        self.unlock_all_attribute()
-        aim_const: str = cmds.aimConstraint(
-            aim_object,
-            self.__name,
-            aimVector=self.get_primary_vector(),
-            upVector=self.get_secondary_vector(),
-            worldUpObject=up_object,
-            worldUpType='object',
-            weight=1,
-        )
-        cmds.delete(aim_const, aim_object, up_object)
-        cmds.makeIdentity(
-            self.__name,
-            apply=True,
-            translate=False,
-            rotate=True,
-            scale=True,
-            normal=False,
-        )
-
-        self.restore_unparented_children()
-        self.restore_lock_status()
-
-    def twist(self, degree: float) -> None:
-        '''Twist joint.'''
-        self.unparent_children()
-        self.unlock_all_attribute()
-
-        cmds.makeIdentity(
-            self.__name,
-            apply=True,
-            translate=False,
-            rotate=True,
-            scale=True,
-            normal=False,
-        )
-        attr: list[str] = ['jox', 'joy', 'joz']
-        plug: str = f'{self.__name}.{attr[self.__primary]}'
-        cmds.setAttr(plug, degree + cmds.getAttr(plug))
-
-        self.restore_unparented_children()
-        self.restore_lock_status()
-
-    def mirror(
-        self, across: int, function: int, search: str = '', replace: str = ''
-    ) -> None:
-        '''
-        Mirror joint
-        across = 0:XY / 1:YZ / 2:XZ
-        function = 0:Behavior / 1:Orientation
-        '''
-        self.unlock_all_attribute()
-        children = self.get_all_children()
-        for child in children:
-            child.unlock_all_attribute()
-
-        kwargs: dict[str, Any] = {}
-        if not function:
-            kwargs['mb'] = True
-
-        across_table: list[str] = ['mxy', 'myz', 'mxz']
-        kwargs[across_table[across]] = True
-
-        kwargs['sr'] = [search, replace]
-        cmds.mirrorJoint(self.__name, **kwargs)
-
-        self.restore_lock_status()
-        for child in children:
-            child.restore_lock_status()
-
-    def set_position(self, pos: list[float], world_space: bool = False) -> None:
-        '''Set position.'''
-        self.unparent_children()
-        self.unlock_all_attribute()
-
-        cmds.xform(self.__name, translation=pos, worldSpace=world_space)
-
-        self.restore_unparented_children()
-        self.restore_lock_status()
-
-
-class Creator(QWidget):
-    '''Create joint widget.'''
+from maya.api import OpenMaya
+
+from amaterasu.base import dcc, framework, utils, widgets
+from amaterasu.base.qt import QtCore, QtWidgets
+
+__product__: str = "Joint Editor"
+__version__: str = "1.40"
+_logger: utils.Logger = utils.get_logger(__product__)
+
+ICON_SIZE: QtCore.QSize = QtCore.QSize(24, 24)
+
+PLACEMENT_CENTER: int = 0
+PLACEMENT_EACH: int = 1
+PLACEMENT_MODES: tuple[str, ...] = ("Center", "Each")
+
+ORIENTATION_WORLD: int = 0
+ORIENTATION_COMPONENT: int = 1
+ORIENTATION_MODES: tuple[str, ...] = ("World", "Component")
+
+HIERARCHY_CHAIN: int = 0
+HIERARCHY_PARALLEL: int = 1
+HIERARCHY_MODES: tuple[str, ...] = ("Chain", "Parallel")
+
+SPACE_WORLD: int = 0
+SPACE_LOCAL: int = 1
+ORIENT_SPACES: tuple[str, ...] = ("World", "Local")
+
+
+class Settings(framework.ToolSettings):
+    """Settings for the Joint Editor tool.
+
+    Attributes:
+        window_geo (framework.Variant[str]): The saved window geometry.
+        current_tab (framework.Variant[int]): The index of the active tab.
+        create_placement (framework.Variant[int]): Placement mode for creating
+            joints from selection (0: Center, 1: Each).
+        create_orientation (framework.Variant[int]): Orientation mode for
+            creating joints from selection (0: World, 1: Component).
+        divide_count (framework.Variant[int]): Number of equal segments when
+            dividing between start and end nodes.
+        divide_hierarchy (framework.Variant[int]): Hierarchy layout for
+            divided joints (0: Chain, 1: Parallel).
+        curve_divisions (framework.Variant[int]): Number of equal segments
+            when creating a joint chain along a curve.
+        orient_copy_space (framework.Variant[int]): Coordinate space used when
+            pasting copied joint orientation (0: World, 1: Local).
+        radius (framework.Variant[float]): Display radius to apply to joints.
+        segment_scale_compensate (framework.Variant[bool]): Whether to enable
+            segmentScaleCompensate on target joints.
+        draw_style (framework.Variant[int]): Display drawStyle mode to apply
+            to joints (0: Bone, 1: Multi-child as Box, 2: None, 3: Joint).
+        across (framework.Variant[int]): The mirror plane index
+            (0: XY, 1: YZ, 2: XZ).
+        function (framework.Variant[int]): The mirror function index
+            (0: Behavior, 1: Orientation).
+        search (framework.Variant[str]): The substring to search for when
+            renaming mirrored joints.
+        replace (framework.Variant[str]): The replacement substring when
+            renaming mirrored joints.
+    """
+
+    window_geo: framework.Variant[str] = framework.Variant("")
+    current_tab: framework.Variant[int] = framework.Variant(0)
+    create_placement: framework.Variant[int] = framework.Variant(
+        PLACEMENT_CENTER
+    )
+    create_orientation: framework.Variant[int] = framework.Variant(
+        ORIENTATION_COMPONENT
+    )
+    divide_count: framework.Variant[int] = framework.Variant(2)
+    divide_hierarchy: framework.Variant[int] = framework.Variant(
+        HIERARCHY_CHAIN
+    )
+    curve_divisions: framework.Variant[int] = framework.Variant(4)
+    orient_copy_space: framework.Variant[int] = framework.Variant(SPACE_WORLD)
+    radius: framework.Variant[float] = framework.Variant(1.0)
+    segment_scale_compensate: framework.Variant[bool] = framework.Variant(False)
+    draw_style: framework.Variant[int] = framework.Variant(
+        dcc.joint.DRAW_STYLE_BONE
+    )
+    across: framework.Variant[int] = framework.Variant(1)
+    function: framework.Variant[int] = framework.Variant(0)
+    search: framework.Variant[str] = framework.Variant("_L_")
+    replace: framework.Variant[str] = framework.Variant("_R_")
+
+
+class CreateFromSelectionWidget(QtWidgets.QWidget):
+    """Widget for creating joints from selected components or objects.
+
+    Attributes:
+        apply_requested (QtCore.Signal): Emitted when the create button is
+            clicked.
+    """
+
+    apply_requested: QtCore.Signal = QtCore.Signal()
 
     def __init__(
         self,
-        parent: QWidget | None = None,
-        flag: Qt.WindowFlags = Qt.WindowFlags(),
+        parent: QtWidgets.QWidget | None = None,
+        flag: QtCore.Qt.WindowType = QtCore.Qt.WindowType.Widget,
     ) -> None:
-        '''Initialize widget.'''
+        """Initializes the create from selection widget.
+
+        Args:
+            parent (QtWidgets.QWidget | None, optional): The parent widget.
+                Defaults to None.
+            flag (QtCore.Qt.WindowType, optional): The Qt window flags.
+                Defaults to Widget.
+        """
         super().__init__(parent, flag)
 
-        main_layout = widgets.FormLayout(self)
-        main_layout.setFieldGrowthPolicy(
-            widgets.FormLayout.AllNonFixedFieldsGrow
-        )
+        main_layout: QtWidgets.QVBoxLayout = QtWidgets.QVBoxLayout(self)
         main_layout.setContentsMargins(0, 0, 0, 0)
 
-        # Pos
-        layout = QHBoxLayout(self)
-        main_layout.addRow(widgets.FormLabel('Pos'), layout)
+        form_layout: widgets.FormLayout = widgets.FormLayout(self)
+        form_layout.setContentsMargins(0, 0, 0, 0)
+        main_layout.addLayout(form_layout)
 
-        self.__pos = widgets.ThreeDoubleSpinBox(self)
-        layout.addWidget(self.__pos)
+        self.__placement: QtWidgets.QComboBox = QtWidgets.QComboBox(self)
+        self.__placement.addItems(PLACEMENT_MODES)
+        form_layout.addRow(widgets.FormLabel("Placement"), self.__placement)
 
-        button = QPushButton('Get', self)
-        button.clicked.connect(partial(self.set_position, self.__pos))
-        layout.addWidget(button)
+        self.__orientation: QtWidgets.QComboBox = QtWidgets.QComboBox(self)
+        self.__orientation.addItems(ORIENTATION_MODES)
+        form_layout.addRow(widgets.FormLabel("Orientation"), self.__orientation)
 
-        # Aim Pos
-        layout = QHBoxLayout(self)
-        main_layout.addRow(widgets.FormLabel('Aim Pos'), layout)
-
-        self.__aim = widgets.ThreeDoubleSpinBox(self)
-        layout.addWidget(self.__aim)
-
-        button = QPushButton('Get', self)
-        button.clicked.connect(partial(self.set_position, self.__aim))
-        layout.addWidget(button)
-
-        # Up Pos
-        layout = QHBoxLayout(self)
-        main_layout.addRow(widgets.FormLabel('Up Pos'), layout)
-
-        self.__up = widgets.ThreeDoubleSpinBox(self)
-        layout.addWidget(self.__up)
-
-        button = QPushButton('Get', self)
-        button.clicked.connect(partial(self.set_position, self.__up))
-        layout.addWidget(button)
-
-        button = QPushButton('Create', self)
-        button.clicked.connect(self.apply)
-        main_layout.addRow(button)
-
-    def set_position(self, widget: widgets.ThreeDoubleSpinBox) -> None:
-        '''Set position to widget.'''
-        pos: list[float] = [0.0, 0.0, 0.0]
-        selection: list[str] = cmds.ls(selection=True)
-        if not selection:
-            return
-
-        bb: Any = cmds.polyEvaluate(selection, boundingBoxComponent=True)
-        if bb == ((0.0, 0.0), (0.0, 0.0), (0.0, 0.0)):
-            bb = cmds.polyEvaluate(selection, boundingBox=True)
-
-        pos[0] = (bb[0][0] + bb[0][1]) / 2.0
-        pos[1] = (bb[1][0] + bb[1][1]) / 2.0
-        pos[2] = (bb[2][0] + bb[2][1]) / 2.0
-        widget.set_value(pos[0], pos[1], pos[2])
-
-    @widgets.undo
-    def apply(self) -> None:
-        '''Apply'''
-        create_joint(
-            self.__pos.value(),
-            self.__aim.value(),
-            self.__up.value(),
-            Axis.vector(Axis.X),
-            False,
+        button: QtWidgets.QPushButton = QtWidgets.QPushButton(
+            "Create from Selection", self
         )
-
-
-class MirrorJoint(QWidget):
-    '''Mirror Joint Widget.'''
-
-    def __init__(
-        self,
-        parent: QWidget | None = None,
-        flag: Qt.WindowFlags = Qt.WindowFlags(),
-    ) -> None:
-        '''Initialize widget.'''
-        super().__init__(parent, flag)
-
-        main_layout = QVBoxLayout(self)
-        main_layout.setContentsMargins(0, 0, 0, 0)
-
-        layout = widgets.FormLayout()
-        main_layout.addLayout(layout)
-
-        self.__across: widgets.RadioButtons = widgets.RadioButtons(self)
-        self.__across.set_labels(('XY', 'YZ', 'XZ'))
-        layout.addRow(widgets.FormLabel('Across'), self.__across)
-
-        self.__function: widgets.RadioButtons = widgets.RadioButtons(self)
-        self.__function.set_labels(('Behavior', 'Orientation'))
-        layout.addRow(widgets.FormLabel('Function'), self.__function)
-
-        self.__search = QLineEdit(self)
-        layout.addRow(widgets.FormLabel('Search'), self.__search)
-
-        self.__replace = QLineEdit(self)
-        layout.addRow(widgets.FormLabel('Replace'), self.__replace)
-
-        button = QPushButton('Mirror Joint', self)
-        button.clicked.connect(self.apply)
+        button.clicked.connect(self.apply_requested.emit)
         main_layout.addWidget(button)
 
-    def load_settings(self) -> None:
-        '''Load Settings'''
-        settings: Settings = Settings.instance(__name__, True)
-        self.__across.set_check_id(settings.across.value())
-        self.__function.set_check_id(settings.function.value())
-        self.__search.setText(settings.search.value())
-        self.__replace.setText(settings.replace.value())
+    def placement(self) -> int:
+        """Returns the selected placement mode index.
 
-    def save_settings(self) -> None:
-        '''Save Settings.'''
-        settings: Settings = Settings.instance(__name__, True)
-        settings.across.set_value(self.__across.check_id())
-        settings.function.set_value(self.__function.check_id())
-        settings.search.set_value(self.__search.text())
-        settings.replace.set_value(self.__replace.text())
+        Returns:
+            int: The placement mode index (0: Center, 1: Each).
+        """
+        return self.__placement.currentIndex()
 
-    def reset_settings(self) -> None:
-        '''Reset Settings.'''
-        settings: Settings = Settings.instance(__name__, True)
-        settings.reset()
-        self.load_settings()
+    def set_placement(self, value: int) -> None:
+        """Sets the placement mode index.
 
-    @widgets.undo
-    def apply(self) -> None:
-        '''Apply'''
-        self.save_settings()
+        Args:
+            value (int): The placement mode index to select.
+        """
+        self.__placement.setCurrentIndex(value)
 
-        settings: Settings = Settings.instance(__name__, True)
-        joints: list[str] = cmds.ls(selection=True, type='joint')
-        for joint in joints:
-            j: Joint = Joint(joint)
-            j.mirror(
-                settings.across.value(),
-                settings.function.value(),
-                settings.search.value(),
-                settings.replace.value(),
-            )
+    def orientation(self) -> int:
+        """Returns the selected orientation mode index.
+
+        Returns:
+            int: The orientation mode index (0: World, 1: Component).
+        """
+        return self.__orientation.currentIndex()
+
+    def set_orientation(self, value: int) -> None:
+        """Sets the orientation mode index.
+
+        Args:
+            value (int): The orientation mode index to select.
+        """
+        self.__orientation.setCurrentIndex(value)
 
 
-class PrimaryJointOrient(QWidget):
-    '''Primary Joint Orient'''
+class DivideJointWidget(QtWidgets.QWidget):
+    """Widget for creating evenly divided joints between two nodes.
+
+    Attributes:
+        apply_requested (QtCore.Signal): Emitted when the divide button is
+            clicked.
+    """
+
+    apply_requested: QtCore.Signal = QtCore.Signal()
 
     def __init__(
         self,
-        parent: QWidget | None = None,
-        flag: Qt.WindowFlags = Qt.WindowFlags(),
+        parent: QtWidgets.QWidget | None = None,
+        flag: QtCore.Qt.WindowType = QtCore.Qt.WindowType.Widget,
     ) -> None:
-        '''Initialize widget.'''
+        """Initializes the divide joint widget.
+
+        Args:
+            parent (QtWidgets.QWidget | None, optional): The parent widget.
+                Defaults to None.
+            flag (QtCore.Qt.WindowType, optional): The Qt window flags.
+                Defaults to Widget.
+        """
         super().__init__(parent, flag)
 
-        layout = QHBoxLayout(self)
+        main_layout: QtWidgets.QVBoxLayout = QtWidgets.QVBoxLayout(self)
+        main_layout.setContentsMargins(0, 0, 0, 0)
+
+        form_layout: widgets.FormLayout = widgets.FormLayout(self)
+        form_layout.setContentsMargins(0, 0, 0, 0)
+        main_layout.addLayout(form_layout)
+
+        self.__start: widgets.NodePicker = widgets.NodePicker(
+            self, multi_select=False
+        )
+        self.__start.set_placeholder_text("Start node (selection if empty)")
+        form_layout.addRow(widgets.FormLabel("Start"), self.__start)
+
+        self.__end: widgets.NodePicker = widgets.NodePicker(
+            self, multi_select=False
+        )
+        self.__end.set_placeholder_text("End node (selection if empty)")
+        form_layout.addRow(widgets.FormLabel("End"), self.__end)
+
+        self.__divisions: QtWidgets.QSpinBox = QtWidgets.QSpinBox(self)
+        self.__divisions.setRange(2, 100)
+        self.__divisions.setMinimumWidth(50)
+        form_layout.addRow(widgets.FormLabel("Divisions"), self.__divisions)
+
+        self.__hierarchy: QtWidgets.QComboBox = QtWidgets.QComboBox(self)
+        self.__hierarchy.addItems(HIERARCHY_MODES)
+        form_layout.addRow(widgets.FormLabel("Hierarchy"), self.__hierarchy)
+
+        button: QtWidgets.QPushButton = QtWidgets.QPushButton(
+            "Divide Joints", self
+        )
+        button.clicked.connect(self.apply_requested.emit)
+        main_layout.addWidget(button)
+
+    def start(self) -> str:
+        """Returns the registered start node name.
+
+        Returns:
+            str: The start node name, or an empty string.
+        """
+        return self.__start.text().strip()
+
+    def end(self) -> str:
+        """Returns the registered end node name.
+
+        Returns:
+            str: The end node name, or an empty string.
+        """
+        return self.__end.text().strip()
+
+    def divisions(self) -> int:
+        """Returns the number of segments to divide into.
+
+        Returns:
+            int: The segment count.
+        """
+        return self.__divisions.value()
+
+    def set_divisions(self, value: int) -> None:
+        """Sets the number of segments to divide into.
+
+        Args:
+            value (int): The segment count to set.
+        """
+        self.__divisions.setValue(value)
+
+    def hierarchy(self) -> int:
+        """Returns the selected hierarchy mode index.
+
+        Returns:
+            int: The hierarchy mode index (0: Chain, 1: Parallel).
+        """
+        return self.__hierarchy.currentIndex()
+
+    def set_hierarchy(self, value: int) -> None:
+        """Sets the hierarchy mode index.
+
+        Args:
+            value (int): The hierarchy mode index to select.
+        """
+        self.__hierarchy.setCurrentIndex(value)
+
+
+class CreateFromCurveWidget(QtWidgets.QWidget):
+    """Widget for creating joint chains along curves or NURBS isoparms.
+
+    Attributes:
+        apply_requested (QtCore.Signal): Emitted when the create button is
+            clicked.
+    """
+
+    apply_requested: QtCore.Signal = QtCore.Signal()
+
+    def __init__(
+        self,
+        parent: QtWidgets.QWidget | None = None,
+        flag: QtCore.Qt.WindowType = QtCore.Qt.WindowType.Widget,
+    ) -> None:
+        """Initializes the create from curve widget.
+
+        Args:
+            parent (QtWidgets.QWidget | None, optional): The parent widget.
+                Defaults to None.
+            flag (QtCore.Qt.WindowType, optional): The Qt window flags.
+                Defaults to Widget.
+        """
+        super().__init__(parent, flag)
+
+        main_layout: QtWidgets.QVBoxLayout = QtWidgets.QVBoxLayout(self)
+        main_layout.setContentsMargins(0, 0, 0, 0)
+
+        form_layout: widgets.FormLayout = widgets.FormLayout(self)
+        form_layout.setContentsMargins(0, 0, 0, 0)
+        main_layout.addLayout(form_layout)
+
+        self.__divisions: QtWidgets.QSpinBox = QtWidgets.QSpinBox(self)
+        self.__divisions.setRange(1, 200)
+        self.__divisions.setMinimumWidth(50)
+        form_layout.addRow(widgets.FormLabel("Divisions"), self.__divisions)
+
+        button: QtWidgets.QPushButton = QtWidgets.QPushButton(
+            "Create from Curve / Isoparm", self
+        )
+        button.clicked.connect(self.apply_requested.emit)
+        main_layout.addWidget(button)
+
+    def divisions(self) -> int:
+        """Returns the number of segments along the curve.
+
+        Returns:
+            int: The segment count.
+        """
+        return self.__divisions.value()
+
+    def set_divisions(self, value: int) -> None:
+        """Sets the number of segments along the curve.
+
+        Args:
+            value (int): The segment count to set.
+        """
+        self.__divisions.setValue(value)
+
+
+class CopyJointOrientWidget(QtWidgets.QWidget):
+    """Widget for copying and pasting joint orientations in World/Local space.
+
+    Attributes:
+        copy_requested (QtCore.Signal): Emitted when the copy button is
+            clicked.
+        paste_requested (QtCore.Signal): Emitted when the paste button is
+            clicked.
+    """
+
+    copy_requested: QtCore.Signal = QtCore.Signal()
+    paste_requested: QtCore.Signal = QtCore.Signal()
+
+    def __init__(
+        self,
+        parent: QtWidgets.QWidget | None = None,
+        flag: QtCore.Qt.WindowType = QtCore.Qt.WindowType.Widget,
+    ) -> None:
+        """Initializes the copy/paste joint orient widget.
+
+        Args:
+            parent (QtWidgets.QWidget | None, optional): The parent widget.
+                Defaults to None.
+            flag (QtCore.Qt.WindowType, optional): The Qt window flags.
+                Defaults to Widget.
+        """
+        super().__init__(parent, flag)
+
+        main_layout: QtWidgets.QVBoxLayout = QtWidgets.QVBoxLayout(self)
+        main_layout.setContentsMargins(0, 0, 0, 0)
+
+        form_layout: widgets.FormLayout = widgets.FormLayout(self)
+        form_layout.setContentsMargins(0, 0, 0, 0)
+        main_layout.addLayout(form_layout)
+
+        self.__space: QtWidgets.QComboBox = QtWidgets.QComboBox(self)
+        self.__space.addItems(ORIENT_SPACES)
+        form_layout.addRow(widgets.FormLabel("Space"), self.__space)
+
+        button_layout: QtWidgets.QHBoxLayout = QtWidgets.QHBoxLayout()
+        button_layout.setContentsMargins(0, 0, 0, 0)
+        main_layout.addLayout(button_layout)
+
+        copy_button: QtWidgets.QPushButton = QtWidgets.QPushButton(
+            "Copy Orient", self
+        )
+        copy_button.clicked.connect(self.copy_requested.emit)
+        button_layout.addWidget(copy_button)
+
+        self.__paste_button: QtWidgets.QPushButton = QtWidgets.QPushButton(
+            "Paste Orient", self
+        )
+        self.__paste_button.setEnabled(False)
+        self.__paste_button.clicked.connect(self.paste_requested.emit)
+        button_layout.addWidget(self.__paste_button)
+
+    def space(self) -> int:
+        """Returns the selected coordinate space index.
+
+        Returns:
+            int: The space index (0: World, 1: Local).
+        """
+        return self.__space.currentIndex()
+
+    def set_space(self, value: int) -> None:
+        """Sets the coordinate space index.
+
+        Args:
+            value (int): The space index to select.
+        """
+        self.__space.setCurrentIndex(value)
+
+    def set_copied_source(self, source_name: str) -> None:
+        """Enables the paste button and updates its tooltip with source info.
+
+        Args:
+            source_name (str): Short name of the copied source node.
+        """
+        self.__paste_button.setEnabled(True)
+        self.__paste_button.setToolTip(
+            f"Paste orientation copied from {source_name}"
+        )
+
+
+class SetRadiusWidget(QtWidgets.QWidget):
+    """Widget for setting the display radius of target joints.
+
+    Attributes:
+        apply_requested (QtCore.Signal): Emitted when the set radius button is
+            clicked.
+    """
+
+    apply_requested: QtCore.Signal = QtCore.Signal()
+
+    def __init__(
+        self,
+        parent: QtWidgets.QWidget | None = None,
+        flag: QtCore.Qt.WindowType = QtCore.Qt.WindowType.Widget,
+    ) -> None:
+        """Initializes the set radius widget.
+
+        Args:
+            parent (QtWidgets.QWidget | None, optional): The parent widget.
+                Defaults to None.
+            flag (QtCore.Qt.WindowType, optional): The Qt window flags.
+                Defaults to Widget.
+        """
+        super().__init__(parent, flag)
+
+        main_layout: QtWidgets.QVBoxLayout = QtWidgets.QVBoxLayout(self)
+        main_layout.setContentsMargins(0, 0, 0, 0)
+
+        form_layout: widgets.FormLayout = widgets.FormLayout(self)
+        form_layout.setContentsMargins(0, 0, 0, 0)
+        main_layout.addLayout(form_layout)
+
+        self.__radius: QtWidgets.QDoubleSpinBox = QtWidgets.QDoubleSpinBox(self)
+        self.__radius.setRange(0.0, 1000.0)
+        self.__radius.setSingleStep(0.1)
+        self.__radius.setDecimals(2)
+        self.__radius.setMinimumWidth(60)
+        form_layout.addRow(widgets.FormLabel("Radius"), self.__radius)
+
+        button: QtWidgets.QPushButton = QtWidgets.QPushButton(
+            "Set Radius", self
+        )
+        button.clicked.connect(self.apply_requested.emit)
+        main_layout.addWidget(button)
+
+    def radius(self) -> float:
+        """Returns the target joint display radius.
+
+        Returns:
+            float: The joint display radius value.
+        """
+        return self.__radius.value()
+
+    def set_radius(self, value: float) -> None:
+        """Sets the target joint display radius.
+
+        Args:
+            value (float): The joint display radius value to set.
+        """
+        self.__radius.setValue(value)
+
+
+class SegmentScaleWidget(QtWidgets.QWidget):
+    """Widget for configuring segmentScaleCompensate on target joints.
+
+    Attributes:
+        apply_requested (QtCore.Signal): Emitted when the apply button is
+            clicked.
+    """
+
+    apply_requested: QtCore.Signal = QtCore.Signal()
+
+    def __init__(
+        self,
+        parent: QtWidgets.QWidget | None = None,
+        flag: QtCore.Qt.WindowType = QtCore.Qt.WindowType.Widget,
+    ) -> None:
+        """Initializes the segment scale compensate widget.
+
+        Args:
+            parent (QtWidgets.QWidget | None, optional): The parent widget.
+                Defaults to None.
+            flag (QtCore.Qt.WindowType, optional): The Qt window flags.
+                Defaults to Widget.
+        """
+        super().__init__(parent, flag)
+
+        main_layout: QtWidgets.QVBoxLayout = QtWidgets.QVBoxLayout(self)
+        main_layout.setContentsMargins(0, 0, 0, 0)
+
+        form_layout: widgets.FormLayout = widgets.FormLayout(self)
+        form_layout.setContentsMargins(0, 0, 0, 0)
+        main_layout.addLayout(form_layout)
+
+        self.__enabled: QtWidgets.QCheckBox = QtWidgets.QCheckBox(
+            "Segment Scale Compensate", self
+        )
+        form_layout.addRow(widgets.FormLabel(""), self.__enabled)
+
+        button: QtWidgets.QPushButton = QtWidgets.QPushButton(
+            "Set Segment Scale Compensate", self
+        )
+        button.clicked.connect(self.apply_requested.emit)
+        main_layout.addWidget(button)
+
+    def is_enabled(self) -> bool:
+        """Returns whether segmentScaleCompensate is enabled.
+
+        Returns:
+            bool: True if checked, False otherwise.
+        """
+        return self.__enabled.isChecked()
+
+    def set_enabled(self, value: bool) -> None:
+        """Sets the segmentScaleCompensate checkbox state.
+
+        Args:
+            value (bool): True to check, False to uncheck.
+        """
+        self.__enabled.setChecked(value)
+
+
+class DrawStyleWidget(QtWidgets.QWidget):
+    """Widget for setting the drawStyle attribute on target joints.
+
+    Attributes:
+        apply_requested (QtCore.Signal): Emitted when the set draw style
+            button is clicked.
+    """
+
+    apply_requested: QtCore.Signal = QtCore.Signal()
+
+    def __init__(
+        self,
+        parent: QtWidgets.QWidget | None = None,
+        flag: QtCore.Qt.WindowType = QtCore.Qt.WindowType.Widget,
+    ) -> None:
+        """Initializes the draw style widget.
+
+        Args:
+            parent (QtWidgets.QWidget | None, optional): The parent widget.
+                Defaults to None.
+            flag (QtCore.Qt.WindowType, optional): The Qt window flags.
+                Defaults to Widget.
+        """
+        super().__init__(parent, flag)
+
+        main_layout: QtWidgets.QVBoxLayout = QtWidgets.QVBoxLayout(self)
+        main_layout.setContentsMargins(0, 0, 0, 0)
+
+        form_layout: widgets.FormLayout = widgets.FormLayout(self)
+        form_layout.setContentsMargins(0, 0, 0, 0)
+        main_layout.addLayout(form_layout)
+
+        self.__draw_style: QtWidgets.QComboBox = QtWidgets.QComboBox(self)
+        self.__draw_style.addItems(dcc.joint.DRAW_STYLES)
+        form_layout.addRow(widgets.FormLabel("Draw Style"), self.__draw_style)
+
+        button: QtWidgets.QPushButton = QtWidgets.QPushButton(
+            "Set Draw Style", self
+        )
+        button.clicked.connect(self.apply_requested.emit)
+        main_layout.addWidget(button)
+
+    def draw_style(self) -> int:
+        """Returns the selected drawStyle enum index.
+
+        Returns:
+            int: The drawStyle index (0: Bone, 1: Multi-child as Box,
+                2: None, 3: Joint).
+        """
+        return self.__draw_style.currentIndex()
+
+    def set_draw_style(self, value: int) -> None:
+        """Sets the drawStyle enum index.
+
+        Args:
+            value (int): The drawStyle index to select.
+        """
+        self.__draw_style.setCurrentIndex(value)
+
+
+class MirrorJointWidget(QtWidgets.QWidget):
+    """Widget for mirroring joint hierarchies across a plane.
+
+    Attributes:
+        apply_requested (QtCore.Signal): Emitted when the mirror button is
+            clicked.
+    """
+
+    apply_requested: QtCore.Signal = QtCore.Signal()
+
+    def __init__(
+        self,
+        parent: QtWidgets.QWidget | None = None,
+        flag: QtCore.Qt.WindowType = QtCore.Qt.WindowType.Widget,
+    ) -> None:
+        """Initializes the mirror joint widget.
+
+        Args:
+            parent (QtWidgets.QWidget | None, optional): The parent widget.
+                Defaults to None.
+            flag (QtCore.Qt.WindowType, optional): The Qt window flags.
+                Defaults to Widget.
+        """
+        super().__init__(parent, flag)
+
+        main_layout: QtWidgets.QVBoxLayout = QtWidgets.QVBoxLayout(self)
+        main_layout.setContentsMargins(0, 0, 0, 0)
+
+        form_layout: widgets.FormLayout = widgets.FormLayout(self)
+        form_layout.setContentsMargins(0, 0, 0, 0)
+        main_layout.addLayout(form_layout)
+
+        self.__across: QtWidgets.QComboBox = QtWidgets.QComboBox(self)
+        self.__across.addItems(dcc.joint.MIRROR_PLANES)
+        form_layout.addRow(widgets.FormLabel("Across"), self.__across)
+
+        self.__function: QtWidgets.QComboBox = QtWidgets.QComboBox(self)
+        self.__function.addItems(dcc.joint.MIRROR_FUNCTIONS)
+        form_layout.addRow(widgets.FormLabel("Function"), self.__function)
+
+        self.__search: QtWidgets.QLineEdit = QtWidgets.QLineEdit(self)
+        form_layout.addRow(widgets.FormLabel("Search"), self.__search)
+
+        self.__replace: QtWidgets.QLineEdit = QtWidgets.QLineEdit(self)
+        form_layout.addRow(widgets.FormLabel("Replace"), self.__replace)
+
+        button: QtWidgets.QPushButton = QtWidgets.QPushButton(
+            "Mirror Joint", self
+        )
+        button.clicked.connect(self.apply_requested.emit)
+        main_layout.addWidget(button)
+
+    def across(self) -> int:
+        """Returns the selected mirror plane index.
+
+        Returns:
+            int: The mirror plane index (0: XY, 1: YZ, 2: XZ).
+        """
+        return self.__across.currentIndex()
+
+    def set_across(self, value: int) -> None:
+        """Sets the mirror plane index.
+
+        Args:
+            value (int): The mirror plane index to select.
+        """
+        self.__across.setCurrentIndex(value)
+
+    def function(self) -> int:
+        """Returns the selected mirror function index.
+
+        Returns:
+            int: The mirror function index (0: Behavior, 1: Orientation).
+        """
+        return self.__function.currentIndex()
+
+    def set_function(self, value: int) -> None:
+        """Sets the mirror function index.
+
+        Args:
+            value (int): The mirror function index to select.
+        """
+        self.__function.setCurrentIndex(value)
+
+    def search(self) -> str:
+        """Returns the search text used for renaming mirrored joints.
+
+        Returns:
+            str: The search substring.
+        """
+        return self.__search.text()
+
+    def set_search(self, value: str) -> None:
+        """Sets the search text used for renaming mirrored joints.
+
+        Args:
+            value (str): The search substring to set.
+        """
+        self.__search.setText(value)
+
+    def replace(self) -> str:
+        """Returns the replacement text used for renaming mirrored joints.
+
+        Returns:
+            str: The replacement substring.
+        """
+        return self.__replace.text()
+
+    def set_replace(self, value: str) -> None:
+        """Sets the replacement text used for renaming mirrored joints.
+
+        Args:
+            value (str): The replacement substring to set.
+        """
+        self.__replace.setText(value)
+
+
+class UtilitiesWidget(QtWidgets.QWidget):
+    """Widget providing quick-access joint editing utility buttons."""
+
+    def __init__(
+        self,
+        parent: QtWidgets.QWidget | None = None,
+        flag: QtCore.Qt.WindowType = QtCore.Qt.WindowType.Widget,
+    ) -> None:
+        """Initializes the utilities widget.
+
+        Args:
+            parent (QtWidgets.QWidget | None, optional): The parent widget.
+                Defaults to None.
+            flag (QtCore.Qt.WindowType, optional): The Qt window flags.
+                Defaults to Widget.
+        """
+        super().__init__(parent, flag)
+
+        layout: QtWidgets.QVBoxLayout = QtWidgets.QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
 
-        button = widgets.IconButton(self)
-        button.setIcon(widgets.icon_from_file_name('a_aim.png'))
+        # Row 1: Primary axis, secondary axis, and chain alignment utilities
+        row_1: QtWidgets.QHBoxLayout = QtWidgets.QHBoxLayout()
+        layout.addLayout(row_1)
+        self._add_icon_button(
+            row_1,
+            "a_aim.png",
+            "Aim at Child",
+            self.aim_at_child,
+        )
+        self._add_icon_button(
+            row_1,
+            "a_reverse_aim.png",
+            "Reverse Primary Axis",
+            self.reverse_primary_axis,
+        )
+        self._add_icon_button(
+            row_1,
+            "a_aim2.png",
+            "Same Orient as Parent",
+            self.set_same_as_parent,
+        )
+        self._add_icon_button(
+            row_1,
+            "a_rotate_right.png",
+            "Twist +90 Degrees",
+            partial(self.twist_joints, 90.0),
+        )
+        self._add_icon_button(
+            row_1,
+            "a_rotate_left.png",
+            "Twist -90 Degrees",
+            partial(self.twist_joints, -90.0),
+        )
+        self._add_icon_button(
+            row_1,
+            "a_rotate_180.png",
+            "Twist 180 Degrees",
+            partial(self.twist_joints, 180.0),
+        )
+        self._add_icon_button(
+            row_1,
+            "a_unify_orient.png",
+            "Unify Chain Orient",
+            self.unify_chain_orient,
+        )
+        self._add_icon_button(
+            row_1,
+            "a_align_v.png",
+            "Straighten Joint Chain",
+            self.straighten_joint_chain,
+        )
+        self._add_icon_button(
+            row_1,
+            "a_planarize_xz.png",
+            "Planarize Joint Chain - XZ Plane / Rotate Y",
+            partial(self.planarize_joint_chain, dcc.space.AXIS_Y),
+        )
+        self._add_icon_button(
+            row_1,
+            "a_planarize_xy.png",
+            "Planarize Joint Chain - XY Plane / Rotate Z",
+            partial(self.planarize_joint_chain, dcc.space.AXIS_Z),
+        )
+        row_1.addStretch(True)
+
+        # Row 2: Display, selection, and attribute lock utilities
+        row_2: QtWidgets.QHBoxLayout = QtWidgets.QHBoxLayout()
+        layout.addLayout(row_2)
+        self._add_icon_button(
+            row_2,
+            "a_select.png",
+            "Select End Joints",
+            self.select_end_joints,
+        )
+        self._add_icon_button(
+            row_2,
+            "a_show_local_axis.png",
+            "Show Local Rotation Axes",
+            partial(self.set_display_local_axis, True),
+        )
+        self._add_icon_button(
+            row_2,
+            "a_hide_local_axis.png",
+            "Hide Local Rotation Axes",
+            partial(self.set_display_local_axis, False),
+        )
+        self._add_icon_button(
+            row_2,
+            "a_lock_joint.png",
+            "Lock Transform",
+            self.lock_transform,
+        )
+        self._add_icon_button(
+            row_2,
+            "a_unlock_joint.png",
+            "Unlock Transform",
+            self.unlock_transform,
+        )
+        self._add_icon_button(
+            row_2,
+            "a_lock_joint_orient.png",
+            "Lock Joint Orient",
+            self.lock_joint_orient,
+        )
+        self._add_icon_button(
+            row_2,
+            "a_unlock_joint_orient.png",
+            "Unlock Joint Orient",
+            self.unlock_joint_orient,
+        )
+        self._add_icon_button(
+            row_2,
+            "a_lock.png",
+            "Lock and Hide Joints",
+            self.lock_and_hide,
+        )
+        self._add_icon_button(
+            row_2,
+            "a_unlock.png",
+            "Unlock and Show Joints",
+            self.unlock_and_show,
+        )
+        self._add_icon_button(
+            row_2,
+            "a_remove_color.png",
+            "Remove Object Color",
+            self.remove_color,
+        )
+        row_2.addStretch(True)
+
+    def _add_icon_button(
+        self,
+        layout: QtWidgets.QHBoxLayout,
+        icon_name: str,
+        tooltip: str,
+        clicked_slot: Any,
+        right_clicked_slot: Any | None = None,
+    ) -> widgets.IconButton:
+        """Creates and appends an icon button to the specified layout.
+
+        Args:
+            layout (QtWidgets.QHBoxLayout): The target layout.
+            icon_name (str): The icon filename to apply.
+            tooltip (str): The tooltip text for the button.
+            clicked_slot (Any): The slot connected to left-click.
+            right_clicked_slot (Any | None, optional): The slot connected to
+                right-click. Defaults to None.
+
+        Returns:
+            widgets.IconButton: The created icon button widget.
+        """
+        button: widgets.IconButton = widgets.IconButton(self)
+        button.set_icon(icon_name)
         button.setIconSize(ICON_SIZE)
-        button.setToolTip('Aim at Child')
-        button.clicked.connect(self.aim_at_child)
+        button.setToolTip(tooltip)
+        button.clicked.connect(clicked_slot)
+        if right_clicked_slot is not None:
+            button.right_clicked.connect(right_clicked_slot)
+
         layout.addWidget(button)
+        return button
 
-        button = widgets.IconButton(self)
-        button.setIcon(widgets.icon_from_file_name('a_reverse_aim.png'))
-        button.setIconSize(ICON_SIZE)
-        button.setToolTip('Reverse')
-        button.clicked.connect(self.reverse_axis)
-        layout.addWidget(button)
-
-        button = widgets.IconButton(self)
-        button.setIcon(widgets.icon_from_file_name('a_aim2.png'))
-        button.setIconSize(ICON_SIZE)
-        button.setToolTip('Same as Parent')
-        button.clicked.connect(self.set_same_as_parent)
-        layout.addWidget(button)
-
-        layout.addStretch()
-
-    @widgets.undo
+    @dcc.undo
     def aim_at_child(self) -> None:
-        '''Aim at child.'''
-        joints: list[str] = cmds.ls(selection=True, type='joint')
-        amin_at_child(joints)
+        """Aims selected joints toward their first child transform."""
+        joints: list[str] = cmds.ls(selection=True, type="joint", long=True)
+        if not joints:
+            _logger.error("Select at least one joint to aim.")
+            return
 
-    @widgets.undo
-    def reverse_axis(self) -> None:
-        '''Reverse axis.'''
-        joints: list[str] = cmds.ls(selection=True, type='joint')
-        reverse_axis(joints)
+        dcc.joint.aim_at_child(joints)
+        cmds.select(*joints, replace=True)
+        _logger.info("Done.")
 
-    @widgets.undo
+    @dcc.undo
+    def reverse_primary_axis(self) -> None:
+        """Reverses the primary axis orientation of selected joints."""
+        joints: list[str] = cmds.ls(selection=True, type="joint", long=True)
+        if not joints:
+            _logger.error("Select at least one joint to reverse.")
+            return
+
+        dcc.joint.reverse_primary_axis(joints)
+        cmds.select(*joints, replace=True)
+        _logger.info("Done.")
+
+    @dcc.undo
     def set_same_as_parent(self) -> None:
-        '''Set same as parent.'''
-        joints: list[str] = cmds.ls(selection=True, type='joint')
+        """Aligns selected joints to match their parent's orientation."""
+        joints: list[str] = cmds.ls(selection=True, type="joint", long=True)
         if not joints:
+            _logger.error("Select at least one joint.")
             return
 
-        set_same_as_parent(joints)
+        dcc.joint.set_same_as_parent(joints)
+        cmds.select(*joints, replace=True)
+        _logger.info("Done.")
 
+    @dcc.undo
+    def twist_joints(self, degree: float) -> None:
+        """Rotates selected joints around their primary axis.
 
-class SecondaryJointOrient(QWidget):
-    '''Secondary Joint Orient'''
-
-    def __init__(
-        self,
-        parent: QWidget | None = None,
-        flag: Qt.WindowFlags = Qt.WindowFlags(),
-    ) -> None:
-        '''Initialize widget.'''
-        super().__init__(parent, flag)
-
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-
-        button = widgets.IconButton(self)
-        button.setIcon(widgets.icon_from_file_name('a_rotate_right.png'))
-        button.setIconSize(ICON_SIZE)
-        button.setToolTip('Rotate 90')
-        button.clicked.connect(partial(self.rotate, 90.0))
-        layout.addWidget(button)
-
-        button = widgets.IconButton(self)
-        button.setIcon(widgets.icon_from_file_name('a_rotate_left.png'))
-        button.setIconSize(ICON_SIZE)
-        button.setToolTip('Rotate -90')
-        button.clicked.connect(partial(self.rotate, -90.0))
-        layout.addWidget(button)
-
-        button = widgets.IconButton(self)
-        button.setIcon(widgets.icon_from_file_name('a_rotate_180.png'))
-        button.setIconSize(ICON_SIZE)
-        button.setToolTip('Reverse')
-        button.clicked.connect(partial(self.rotate, 180.0))
-        layout.addWidget(button)
-
-        layout.addStretch()
-
-    @widgets.undo
-    def rotate(self, degree: float) -> None:
-        '''Rotate'''
-        joints: list[str] = cmds.ls(selection=True, type='joint')
-        for joint in joints:
-            j: Joint = Joint(joint)
-            j.set_primary(Axis.X)
-            j.set_secondary(Axis.Y)
-            j.twist(degree)
-
-        if joints:
-            cmds.select(*joints)
-
-
-class TransformLocker(QWidget):
-    '''Transform Locker.'''
-
-    lock_button_icon: str = 'a_lock_joint.png'
-    unlock_button_icon: str = 'a_unlock_joint.png'
-    lock_button_label: str = 'Lock Transform'
-    unlock_button_label: str = 'Unlock Transform'
-
-    def __init__(
-        self,
-        parent: QWidget | None = None,
-        flag: Qt.WindowFlags = Qt.WindowFlags(),
-    ) -> None:
-        '''Initialize widget.'''
-        super().__init__(parent, flag)
-
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-
-        button = widgets.IconButton(self)
-        button.setIcon(widgets.icon_from_file_name(self.lock_button_icon))
-        button.setIconSize(ICON_SIZE)
-        button.setToolTip(self.lock_button_label)
-        button.clicked.connect(self.lock)
-        layout.addWidget(button)
-
-        button = widgets.IconButton(self)
-        button.setIcon(widgets.icon_from_file_name(self.unlock_button_icon))
-        button.setIconSize(ICON_SIZE)
-        button.setToolTip(self.unlock_button_label)
-        button.clicked.connect(self.unlock)
-        layout.addWidget(button)
-
-    @widgets.undo
-    def lock(self) -> None:
-        '''Lock'''
-        joints: list[str] = cmds.ls(selection=True, type='joint')
+        Args:
+            degree (float): The twist angle in degrees.
+        """
+        joints: list[str] = cmds.ls(selection=True, type="joint", long=True)
         if not joints:
+            _logger.error("Select at least one joint to twist.")
             return
 
-        for attr, axis in product(['t', 'r', 's'], ['', 'x', 'y', 'z']):
-            lock_attribute(joints, (attr + axis))
+        dcc.joint.twist(joints, degree)
+        cmds.select(*joints, replace=True)
+        _logger.info("Done.")
 
-        lock_attribute(joints, 'v')
-
-    @widgets.undo
-    def unlock(self) -> None:
-        '''Unlock'''
-        joints: list[str] = cmds.ls(selection=True, type='joint')
+    @dcc.undo
+    def lock_transform(self) -> None:
+        """Locks transform and visibility attributes on selected joints."""
+        joints: list[str] = cmds.ls(selection=True, type="joint", long=True)
         if not joints:
+            _logger.error("Select at least one joint to lock.")
             return
 
-        for attr, axis in product(['t', 'r', 's'], ['', 'x', 'y', 'z']):
-            unlock_attribute(joints, (attr + axis))
+        dcc.attribute.set_locked(
+            joints, dcc.attribute.TRANSFORM_ATTRS, True, keyable=False
+        )
+        _logger.info("Done.")
 
-        unlock_attribute(joints, 'v')
-
-
-class JointOrientLocker(TransformLocker):
-    '''Joint Orient Locker.'''
-
-    lock_button_icon: str = 'a_lock_joint_orient.png'
-    unlock_button_icon: str = 'a_unlock_joint_orient.png'
-    lock_button_label: str = 'Lock Joint Orient'
-    unlock_button_label: str = 'Unlock Joint Orient'
-
-    @widgets.undo
-    def lock(self) -> None:
-        '''Lock[override]'''
-        joints: list[str] = cmds.ls(selection=True, type='joint')
+    @dcc.undo
+    def unlock_transform(self) -> None:
+        """Unlocks transform and visibility attributes on selected joints."""
+        joints: list[str] = cmds.ls(selection=True, type="joint", long=True)
         if not joints:
+            _logger.error("Select at least one joint to unlock.")
             return
 
-        lock_attribute(joints, 'jo')
+        dcc.attribute.set_locked(
+            joints, dcc.attribute.TRANSFORM_ATTRS, False, keyable=True
+        )
+        _logger.info("Done.")
 
-    @widgets.undo
-    def unlock(self) -> None:
-        '''Unlock[override]'''
-        joints: list[str] = cmds.ls(selection=True, type='joint')
+    @dcc.undo
+    def lock_joint_orient(self) -> None:
+        """Locks jointOrient attributes on selected joints."""
+        joints: list[str] = cmds.ls(selection=True, type="joint", long=True)
         if not joints:
+            _logger.error("Select at least one joint to lock.")
             return
 
-        unlock_attribute(joints, 'jo', False)
+        dcc.attribute.set_locked(
+            joints, dcc.joint.JOINT_ORIENT_ATTRS, True, keyable=False
+        )
+        _logger.info("Done.")
 
+    @dcc.undo
+    def unlock_joint_orient(self) -> None:
+        """Unlocks jointOrient attributes on selected joints."""
+        joints: list[str] = cmds.ls(selection=True, type="joint", long=True)
+        if not joints:
+            _logger.error("Select at least one joint to unlock.")
+            return
 
-class LockAndHide(QWidget):
-    '''Lock and Hide'''
+        dcc.attribute.set_locked(
+            joints, dcc.joint.JOINT_ORIENT_ATTRS, False, keyable=False
+        )
+        _logger.info("Done.")
 
-    def __init__(
-        self,
-        parent: QWidget | None = None,
-        flag: Qt.WindowFlags = Qt.WindowFlags(),
-    ) -> None:
-        '''Initialize widget.'''
-        super().__init__(parent, flag)
-
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-
-        button = widgets.IconButton(self)
-        button.setIcon(widgets.icon_from_file_name('a_lock.png'))
-        button.setIconSize(ICON_SIZE)
-        button.setToolTip('Lock And Hide Joints')
-        button.clicked.connect(self.lock_and_hide)
-        layout.addWidget(button)
-
-        button = widgets.IconButton(self)
-        button.setIcon(widgets.icon_from_file_name('a_unlock.png'))
-        button.setIconSize(ICON_SIZE)
-        button.setToolTip('Unlock and Show Joints')
-        button.clicked.connect(self.unlock_and_show)
-        layout.addWidget(button)
-
-    @widgets.undo
+    @dcc.undo
     def lock_and_hide(self) -> None:
-        '''Lock and Hide'''
-        joints: list[str] = cmds.ls(selection=True, type='joint')
+        """Locks transforms and joint orient, and hides selected joints."""
+        joints: list[str] = cmds.ls(selection=True, type="joint", long=True)
         if not joints:
+            _logger.error("Select at least one joint to lock and hide.")
             return
 
-        for attr in ['t', 'r', 's']:
-            for axis in ['', 'x', 'y', 'z']:
-                plug = attr + axis
-                lock_attribute(joints, plug)
-
-        lock_attribute(joints, 'v')
-        lock_attribute(joints, 'jo')
+        dcc.attribute.set_locked(
+            joints, dcc.attribute.TRANSFORM_ATTRS, True, keyable=False
+        )
+        dcc.attribute.set_locked(
+            joints, dcc.joint.JOINT_ORIENT_ATTRS, True, keyable=False
+        )
         for joint in joints:
-            safe_set_attr(joint + '.v', False)
+            dcc.attribute.safe_set_attr(f"{joint}.v", False)
 
+        _logger.info("Done.")
+
+    @dcc.undo
     def unlock_and_show(self) -> None:
-        '''Unlock And Show'''
-        joints: list[str] = cmds.ls(selection=True, type='joint')
+        """Unlocks transforms and joint orient, and shows selected joints."""
+        joints: list[str] = cmds.ls(selection=True, type="joint", long=True)
         if not joints:
+            _logger.error("Select at least one joint to unlock and show.")
             return
 
-        for attr, axis in product(['t', 'r', 's'], ['', 'x', 'y', 'z']):
-            unlock_attribute(joints, (attr + axis))
-
-        unlock_attribute(joints, 'v')
-        unlock_attribute(joints, 'jo')
+        dcc.attribute.set_locked(
+            joints, dcc.attribute.TRANSFORM_ATTRS, False, keyable=True
+        )
+        dcc.attribute.set_locked(
+            joints, dcc.joint.JOINT_ORIENT_ATTRS, False, keyable=False
+        )
         for joint in joints:
-            safe_set_attr(joint + '.v', True)
+            dcc.attribute.safe_set_attr(f"{joint}.v", True)
 
+        _logger.info("Done.")
 
-class JointUtility(QWidget):
-    '''Joint Utility'''
-
-    def __init__(
-        self,
-        parent: QWidget | None = None,
-        flag: Qt.WindowFlags = Qt.WindowFlags(),
-    ) -> None:
-        '''Initialize widget.'''
-        super().__init__(parent, flag)
-
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-
-        button = widgets.IconButton(self)
-        button.setIcon(widgets.icon_from_file_name('a_align_v.png'))
-        button.setIconSize(ICON_SIZE)
-        button.setToolTip('Straight Line')
-        button.clicked.connect(self.straight_line)
-        layout.addWidget(button)
-
-        button = widgets.IconButton(self)
-        button.setIcon(widgets.icon_from_file_name('a_scale.png'))
-        button.setIconSize(ICON_SIZE)
-        button.setToolTip('Fix segment scale compensate')
-        button.clicked.connect(self.fix_segment_scale)
-        layout.addWidget(button)
-
-        button = widgets.IconButton(self)
-        button.setIcon(widgets.icon_from_file_name('a_one.png'))
-        button.setIconSize(ICON_SIZE)
-        button.setToolTip('Set radius to 1 for all joints')
-        button.clicked.connect(self.set_radius_to_one)
-        layout.addWidget(button)
-
-        button = widgets.IconButton(self)
-        button.setIcon(widgets.icon_from_file_name('a_remove_color.png'))
-        button.setIconSize(ICON_SIZE)
-        button.setToolTip('Remove color for all joints')
-        button.clicked.connect(self.remove_color)
-        layout.addWidget(button)
-
-        button = widgets.IconButton(self)
-        button.setIcon(widgets.icon_from_file_name('a_select.png'))
-        button.setIconSize(ICON_SIZE)
-        button.setToolTip('Select end joints for all')
-        button.clicked.connect(self.select_end_joint)
-        layout.addWidget(button)
-
-        layout.addStretch()
-
-    def normalize_joint(self) -> None:
-        '''Normalize joint.'''
-        pass
-
-    def straight_line(self) -> None:
-        '''Straight line'''
-        selection: list[str] = cmds.ls(selection=True)
-        if not selection:
-            _logger.error('Select joints which align in straight line.')
-            return
-
+    @dcc.undo
+    def straighten_joint_chain(self) -> None:
+        """Aligns intermediate joints in a straight line between two joints."""
+        selection: list[str] = cmds.ls(selection=True, type="joint", long=True)
         if len(selection) != 2:
-            _logger.error('Must select start joint and end joint.')
-            return
-
-        straight_line(selection[0], selection[1])
-        cmds.select(*selection)
-
-    def fix_segment_scale(self) -> None:
-        '''Fix segment scale.'''
-        joints: list[str] = cmds.ls(selection=True, type='joint')
-        for joint in joints:
-
-            cmds.setAttr(f'{joint}.ssc', False)
-
-            parent: list[str] = (
-                cmds.listRelatives(joint, parent=True, path=True) or []
+            _logger.error(
+                "Select exactly two joints: the start joint and the end joint."
             )
-            if not parent:
-                continue
-
-            src_plug = f'{parent[0]}.s'
-            dst_plug = f'{joint}.is'
-            if cmds.isConnected(src_plug, dst_plug):
-                continue
-
-            cmds.connectAttr(src_plug, dst_plug, force=True)
-
-    def set_radius_to_one(self) -> None:
-        '''Set radius to 1.'''
-        joints: list[str] = cmds.ls(type='joint')
-        if not joints:
             return
 
-        for joint in joints:
-            cmds.setAttr(f'{joint}.radius', 1)
+        if not dcc.joint.straighten_chain(selection[0], selection[1]):
+            _logger.error(
+                "Could not find a valid hierarchy between the selected joints."
+            )
+            return
 
+        cmds.select(*selection, replace=True)
+        _logger.info("Done.")
+
+    @dcc.undo
     def remove_color(self) -> None:
-        '''Remove Color'''
-        joints: list[str] = cmds.ls(type='joint')
+        """Disables object wireframe color for target or all scene joints."""
+        selection: list[str] = cmds.ls(selection=True, long=True)
+        joints: list[str] = dcc.joint.resolve_targets(selection or None)
         if not joints:
+            _logger.warning("No joints found.")
             return
 
-        for joint in joints:
-            cmds.setAttr(f'{joint}.useObjectColor', 0)
+        dcc.joint.clear_object_color(joints)
+        _logger.info("Done.")
 
-    def select_end_joint(self) -> None:
-        '''Select End Joint.'''
-        joints: list[str] = cmds.ls(type='joint')
+    @dcc.undo
+    def set_display_local_axis(self, visible: bool) -> None:
+        """Sets local rotation axis visibility for selected or all joints.
+
+        Args:
+            visible (bool): True to show local axes, False to hide them.
+        """
+        selection: list[str] = cmds.ls(selection=True, long=True)
+        joints: list[str] = dcc.joint.resolve_targets(
+            selection or None,
+            include_hierarchy=False,
+        )
         if not joints:
+            _logger.warning("No joints found.")
             return
 
-        end_joint: list[str] = []
-        for joint in joints:
-            childlen: list[str] = (
-                cmds.listRelatives(joint, children=True, path=True) or []
+        dcc.node.set_display_local_axis(visible, joints, force=True)
+        _logger.info("Done.")
+
+    @dcc.undo
+    def select_end_joints(self) -> None:
+        """Selects leaf joints under selection or across the entire scene."""
+        selection: list[str] = cmds.ls(selection=True, long=True)
+        end_joints: list[str] = dcc.joint.find_end_joints(selection or None)
+        if not end_joints:
+            _logger.warning("No end joints found.")
+            cmds.select(clear=True)
+            return
+
+        cmds.select(*end_joints, replace=True)
+        _logger.info("Done.")
+
+    @dcc.undo
+    def unify_chain_orient(self) -> None:
+        """Unifies primary and secondary axes down selected joint chains."""
+        joints: list[str] = cmds.ls(selection=True, type="joint", long=True)
+        if not joints:
+            _logger.error("Select at least one root joint to unify.")
+            return
+
+        dcc.joint.unify_chain_orient(joints)
+        cmds.select(*joints, replace=True)
+        _logger.info("Done.")
+
+    @dcc.undo
+    def planarize_joint_chain(
+        self,
+        hinge_axis: int = dcc.space.AXIS_Y,
+    ) -> None:
+        """Aligns a joint chain onto a single plane for clean IK behavior.
+
+        Args:
+            hinge_axis (int, optional): Plane normal / hinge rotation axis
+                (AXIS_Y for XZ plane, AXIS_Z for XY plane).
+                Defaults to dcc.space.AXIS_Y.
+        """
+        selection: list[str] = cmds.ls(selection=True, type="joint", long=True)
+        if len(selection) < 2:
+            _logger.error(
+                "Select start and end joints, or at least three joints in a "
+                "chain."
             )
-            if not childlen:
-                end_joint.append(joint)
+            return
 
-        cmds.select(end_joint, replace=True)
+        if not dcc.joint.planarize_chain(selection, hinge_axis=hinge_axis):
+            _logger.error(
+                "Could not find a valid chain of at least three joints."
+            )
+            return
+
+        cmds.select(*selection, replace=True)
+        _logger.info("Done.")
 
 
-class MainWindow(widgets.ToolWidget):
-    '''Tool main window'''
+class MainWindow(framework.ToolWindow[Settings]):
+    """Main window for the Joint Editor tool."""
 
     def __init__(
         self,
-        parent: QWidget | None = None,
-        flag: Qt.WindowFlags = Qt.WindowFlags(),
-        unique_id: str = '',
+        parent: QtWidgets.QWidget | None = None,
+        flag: QtCore.Qt.WindowType = QtCore.Qt.WindowType.Window,
+        unique_id: str = "",
     ) -> None:
-        '''Initialize widget.'''
+        """Initializes the main window.
+
+        Args:
+            parent (QtWidgets.QWidget | None, optional): The parent widget.
+                Defaults to None.
+            flag (QtCore.Qt.WindowType, optional): The Qt window flags.
+                Defaults to Window.
+            unique_id (str, optional): A unique identifier for restoring
+                window states. Defaults to "".
+        """
         super().__init__(parent, flag, unique_id)
         self.setWindowTitle(__product__)
         self.resize(400, 200)
 
-        main_layout = QVBoxLayout(self.option_widget())
-        main_layout.setContentsMargins(0, 0, 0, 0)
-        main_layout.addWidget(Creator(self))
+        self.__utilities: UtilitiesWidget
+        self.__tab_widget: QtWidgets.QTabWidget
+        self.__create_from_selection: CreateFromSelectionWidget
+        self.__divide_joint: DivideJointWidget
+        self.__create_from_curve: CreateFromCurveWidget
+        self.__copy_orient: CopyJointOrientWidget
+        self.__copied_world_rot: OpenMaya.MMatrix | None = None
+        self.__copied_local_orient: tuple[float, float, float] | None = None
+        self.__set_radius: SetRadiusWidget
+        self.__segment_scale: SegmentScaleWidget
+        self.__draw_style: DrawStyleWidget
+        self.__mirror_joint: MirrorJointWidget
 
-        main_layout.addWidget(widgets.HorizontalLine())
+    def _create_tab_page(
+        self, *tab_widgets: QtWidgets.QWidget
+    ) -> QtWidgets.QWidget:
+        """Creates a tab page containing widgets separated by horizontal lines.
 
-        self.__mirror_joint_option = MirrorJoint(self)
-        main_layout.addWidget(self.__mirror_joint_option)
+        Args:
+            *tab_widgets (QtWidgets.QWidget): Child widgets to stack
+                vertically.
 
-        main_layout.addWidget(widgets.HorizontalLine())
+        Returns:
+            QtWidgets.QWidget: The constructed tab page widget.
+        """
+        page: QtWidgets.QWidget = QtWidgets.QWidget(self.__tab_widget)
+        page_layout: QtWidgets.QVBoxLayout = QtWidgets.QVBoxLayout(page)
+        page_layout.setContentsMargins(6, 6, 6, 6)
 
-        axis_layout = QGridLayout(self)
-        main_layout.addLayout(axis_layout)
+        for idx, widget in enumerate(tab_widgets):
+            if idx > 0:
+                page_layout.addWidget(widgets.HorizontalLine(page))
+            page_layout.addWidget(widget)
 
-        axis_layout.addWidget(QLabel('Primary Axis'), 0, 0)
-        axis_layout.addWidget(PrimaryJointOrient(self), 1, 0)
+        page_layout.addStretch(True)
+        return page
 
-        axis_layout.addWidget(widgets.VerticalLine(), 0, 1, 2, 1)
+    def create_ui(self, parent: QtWidgets.QWidget) -> None:
+        """Creates the tool-specific user interface elements.
 
-        axis_layout.addWidget(QLabel('Secondary Axis'), 0, 2)
-        axis_layout.addWidget(SecondaryJointOrient(self), 1, 2)
+        Args:
+            parent (QtWidgets.QWidget): The parent widget for UI containment.
+        """
+        layout: QtWidgets.QVBoxLayout = QtWidgets.QVBoxLayout(parent)
+        layout.setContentsMargins(0, 0, 0, 0)
 
-        main_layout.addWidget(widgets.HorizontalLine())
+        self.__utilities = UtilitiesWidget(parent)
+        layout.addWidget(self.__utilities)
 
-        main_layout.addWidget(QLabel('Lock & Unlocker'))
-        layout = QHBoxLayout()
-        main_layout.addLayout(layout)
-        layout.addWidget(TransformLocker(self))
-        layout.addWidget(widgets.VerticalLine())
-        layout.addWidget(JointOrientLocker(self))
-        layout.addWidget(widgets.VerticalLine())
-        layout.addWidget(LockAndHide(self))
-        layout.addStretch()
+        self.__tab_widget = QtWidgets.QTabWidget(parent)
+        layout.addWidget(self.__tab_widget)
 
-        main_layout.addWidget(widgets.HorizontalLine())
-
-        main_layout.addWidget(QLabel('Utility'))
-        main_layout.addWidget(JointUtility(self))
-
-        main_layout.addStretch()
-
-    # override
-    def load_settings(self) -> None:
-        '''Load ui settings from file.[override]'''
-        settings: Settings = Settings.instance(__name__, True)
-        self.restoreGeometry(widgets.to_qt(settings.window_geo.value()))
-        self.__mirror_joint_option.load_settings()
-
-    # override
-    def save_settings(self) -> None:
-        '''Save ui settings to file.[override]'''
-        settings: Settings = Settings.instance(__name__, True)
-        settings.window_geo.set_value(widgets.to_ascii(self.saveGeometry()))
-        self.__mirror_joint_option.save_settings()
-        settings.write()
-
-    # override
-    def reset_settings(self) -> None:
-        '''Reset ui settings.[override]'''
-        settings: Settings = Settings.instance(__name__, True)
-        settings.reset()
-        self.__mirror_joint_option.reset_settings()
-        self.load_settings()
-
-    # override
-    def about(self) -> None:
-        '''Show a about dialog.[override]'''
-        widgets.AboutDialog.info(
-            self, __product__, __version__, __copyright__, __doc__
+        self.__create_from_selection = CreateFromSelectionWidget(parent)
+        self.__create_from_selection.apply_requested.connect(
+            self.apply_create_from_selection
         )
 
+        self.__divide_joint = DivideJointWidget(parent)
+        self.__divide_joint.apply_requested.connect(self.apply_divide_joints)
 
-# ==============================================================================
-#
-# Functions
-#
-# ==============================================================================
-def amin_at_child(
-    joints: list[str], primary_axis: int = Axis.X, secondary_axis: int = Axis.Y
-) -> None:
-    '''Aim at child'''
-    for joint in joints:
-        j = Joint(joint)
-        j.set_primary(primary_axis)
-        j.set_secondary(secondary_axis)
-        j.aim_at_child()
-
-    if joints:
-        cmds.select(*joints)
-
-
-def reverse_axis(
-    joints: list[str], primary_axis: int = Axis.X, secondary_axis: int = Axis.Y
-) -> None:
-    '''Reverse axis.'''
-    for joint in joints:
-        j = Joint(joint)
-        j.set_primary(primary_axis)
-        j.set_secondary(secondary_axis)
-        j.reverse_primary_axis()
-
-    if joints:
-        cmds.select(*joints)
-
-
-def set_same_as_parent(
-    joints: list[str], primary_axis: int = Axis.X, secondary_axis: int = Axis.Y
-) -> None:
-    '''Set same as parent.'''
-    temp: list[str] = []
-    for joint in joints:
-        parent: list[str] = (
-            cmds.listRelatives(joint, parent=True, path=True) or []
+        self.__create_from_curve = CreateFromCurveWidget(parent)
+        self.__create_from_curve.apply_requested.connect(
+            self.apply_create_from_curve
         )
-        if parent is not None:
-            temp.append(joint)
 
-    if not temp:
-        return
+        self.__copy_orient = CopyJointOrientWidget(parent)
+        self.__copy_orient.copy_requested.connect(self.apply_copy_orient)
+        self.__copy_orient.paste_requested.connect(self.apply_paste_orient)
 
-    for joint in temp:
-        j = Joint(joint)
-        j.set_primary(primary_axis)
-        j.set_secondary(secondary_axis)
-        j.set_joint_orient([0, 0, 0])
+        self.__set_radius = SetRadiusWidget(parent)
+        self.__set_radius.apply_requested.connect(self.apply_set_radius)
 
-    if joints:
-        cmds.select(*joints)
-
-
-def lock_attribute(joints: list[str], attr: str, keyable: bool = False) -> None:
-    '''Lock attribute.'''
-    for joint in joints:
-        cmds.setAttr(f'{joint}.{attr}', lock=True, keyable=keyable)
-
-
-def unlock_attribute(
-    joints: list[str], attr: str, keyable: bool = True
-) -> None:
-    '''Unlock attribute.'''
-    for joint in joints:
-        cmds.setAttr(f'{joint}.{attr}', lock=False, keyable=keyable)
-
-
-def create_joint(
-    pos: list[float],
-    aim_pos: list[float],
-    up_pos: list[float],
-    aim_vec: list[float],
-    is_end_joint: bool = False,
-) -> str:
-    '''Create Joint'''
-    joint = cmds.createNode('joint')
-    cmds.xform(joint, translation=pos, worldSpace=True)
-
-    aim = cmds.createNode('transform')
-    cmds.xform(aim, translation=aim_pos, worldSpace=True)
-
-    up = cmds.createNode('transform')
-    cmds.xform(up, translation=up_pos, worldSpace=True)
-
-    aim_const: str = cmds.aimConstraint(
-        aim,
-        joint,
-        aimVector=aim_vec,
-        worldUpObject=up,
-        worldUpType='object',
-        weight=1,
-    )
-
-    cmds.delete(aim_const, aim, up)
-    cmds.makeIdentity(
-        joint,
-        apply=True,
-        translate=False,
-        rotate=True,
-        scale=False,
-        normal=False,
-    )
-
-    if is_end_joint:
-        endJoint = cmds.createNode('joint', name=f'{joint}End', parent=joint)
-        cmds.xform(endJoint, translation=aim_pos, worldSpace=True)
-        cmds.setAttr(f'{endJoint}.jo', 0, 0, 0)
-
-    return joint
-
-
-def straight_line(start_joint: str, end_joint: str) -> None:
-    '''Straint line.'''
-    chain_joint: list[str] = []
-    temp = start_joint
-    while True:
-        childJoint: list[str] = (
-            cmds.listRelatives(temp, children=True, path=True) or []
+        self.__segment_scale = SegmentScaleWidget(parent)
+        self.__segment_scale.apply_requested.connect(
+            self.apply_segment_scale_compensate
         )
-        if not childJoint:
-            return False
 
-        if childJoint[0] == end_joint:
-            break
+        self.__draw_style = DrawStyleWidget(parent)
+        self.__draw_style.apply_requested.connect(self.apply_draw_style)
 
-        chain_joint.append(childJoint[0])
-        temp = childJoint[0]
+        self.__mirror_joint = MirrorJointWidget(parent)
+        self.__mirror_joint.apply_requested.connect(self.apply_mirror)
 
-    start_pos = utility.Vector(
-        cmds.xform(start_joint, query=True, translation=True, worldSpace=True)
-    )
-    endPos = utility.Vector(
-        cmds.xform(end_joint, query=True, translation=True, worldSpace=True)
-    )
-    vector = endPos.vector(start_pos)
-    all_length = joint_length(start_joint, end_joint)
-
-    pos_list: list[utility.Vector] = []
-    for joint in chain_joint:
-        pos = utility.Vector(
-            cmds.xform(joint, query=True, translation=True, worldSpace=True)
+        self.__tab_widget.addTab(
+            self._create_tab_page(
+                self.__create_from_selection,
+                self.__create_from_curve,
+                self.__divide_joint,
+            ),
+            "Create",
         )
-        length = joint_length(start_joint, joint)
-        result = start_pos + vector * (length / all_length)
-        pos_list.append(result)
-
-    for joint, pos in zip(chain_joint, pos_list):
-        j = Joint(joint)
-        j.set_position(pos.as_float3(), True)
-
-
-def joint_length(start_joint: str, end_joint: str) -> float:
-    '''Joint Length'''
-    temp: str = start_joint
-    length: float = 0.0
-    is_end: bool = False
-    while True:
-        child_joint: list[str] = (
-            cmds.listRelatives(temp, children=True, path=True) or []
+        self.__tab_widget.addTab(
+            self._create_tab_page(
+                self.__copy_orient,
+                self.__set_radius,
+                self.__segment_scale,
+                self.__draw_style,
+            ),
+            "Edit",
         )
-        if not child_joint:
-            return 0
-
-        if child_joint[0] == end_joint:
-            is_end = True
-
-        pos_a = utility.Vector(
-            cmds.xform(temp, query=True, translation=True, worldSpace=True)
+        self.__tab_widget.addTab(
+            self._create_tab_page(self.__mirror_joint),
+            "Mirror",
         )
-        pos_b = utility.Vector(
-            cmds.xform(
-                child_joint[0], query=True, translation=True, worldSpace=True
+
+        settings: Settings = self.tool_settings()
+        settings.window_geo.bind(
+            setter=self.restoreGeometry,
+            getter=self.saveGeometry,
+            encoder=utils.qt_to_ascii,
+            decoder=utils.ascii_to_qt,
+        )
+        settings.current_tab.bind(
+            setter=self.__tab_widget.setCurrentIndex,
+            getter=self.__tab_widget.currentIndex,
+        )
+        settings.create_placement.bind(
+            setter=self.__create_from_selection.set_placement,
+            getter=self.__create_from_selection.placement,
+        )
+        settings.create_orientation.bind(
+            setter=self.__create_from_selection.set_orientation,
+            getter=self.__create_from_selection.orientation,
+        )
+        settings.divide_count.bind(
+            setter=self.__divide_joint.set_divisions,
+            getter=self.__divide_joint.divisions,
+        )
+        settings.divide_hierarchy.bind(
+            setter=self.__divide_joint.set_hierarchy,
+            getter=self.__divide_joint.hierarchy,
+        )
+        settings.curve_divisions.bind(
+            setter=self.__create_from_curve.set_divisions,
+            getter=self.__create_from_curve.divisions,
+        )
+        settings.orient_copy_space.bind(
+            setter=self.__copy_orient.set_space,
+            getter=self.__copy_orient.space,
+        )
+        settings.radius.bind(
+            setter=self.__set_radius.set_radius,
+            getter=self.__set_radius.radius,
+        )
+        settings.segment_scale_compensate.bind(
+            setter=self.__segment_scale.set_enabled,
+            getter=self.__segment_scale.is_enabled,
+        )
+        settings.draw_style.bind(
+            setter=self.__draw_style.set_draw_style,
+            getter=self.__draw_style.draw_style,
+        )
+        settings.across.bind(
+            setter=self.__mirror_joint.set_across,
+            getter=self.__mirror_joint.across,
+        )
+        settings.function.bind(
+            setter=self.__mirror_joint.set_function,
+            getter=self.__mirror_joint.function,
+        )
+        settings.search.bind(
+            setter=self.__mirror_joint.set_search,
+            getter=self.__mirror_joint.search,
+        )
+        settings.replace.bind(
+            setter=self.__mirror_joint.set_replace,
+            getter=self.__mirror_joint.replace,
+        )
+
+    @dcc.undo
+    def apply_create_from_selection(self) -> None:
+        """Validates selection and creates joints on selected items."""
+        self.save_settings()
+
+        selection: list[str] = cmds.ls(selection=True, flatten=True, long=True)
+        if not selection:
+            _logger.error("Select components or objects to create joints.")
+            return
+
+        settings: Settings = self.tool_settings()
+        created: list[str] = dcc.joint.create_from_selection(
+            selection,
+            each=settings.create_placement.value() == PLACEMENT_EACH,
+            align=settings.create_orientation.value() == ORIENTATION_COMPONENT,
+        )
+        if not created:
+            _logger.error(
+                "No supported components or objects found in selection."
             )
+            return
+
+        cmds.select(*created, replace=True)
+        _logger.info("Done.")
+
+    def _resolve_divide_targets(self) -> tuple[str, str]:
+        """Resolves start and end nodes from UI pickers or current selection.
+
+        Returns:
+            tuple[str, str]: Resolved (start, end) full DAG paths, or ("", "")
+                if validation fails.
+        """
+        start: str = self.__divide_joint.start()
+        end: str = self.__divide_joint.end()
+
+        if not start and not end:
+            selection: list[str] = cmds.ls(
+                selection=True, type="transform", long=True
+            )
+            if len(selection) == 1:
+                if cmds.nodeType(selection[0]) == "joint":
+                    children: list[str] = (
+                        cmds.listRelatives(
+                            selection[0],
+                            children=True,
+                            fullPath=True,
+                            type="joint",
+                        )
+                        or []
+                    )
+                    if children:
+                        start, end = selection[0], children[0]
+
+                if not end:
+                    _logger.error(
+                        "Select two nodes, or a joint with a child joint."
+                    )
+                    return "", ""
+
+            elif len(selection) >= 2:
+                start, end = selection[0], selection[1]
+
+            else:
+                _logger.error("Select start and end nodes to divide.")
+                return "", ""
+
+        elif start and not end:
+            if not cmds.objExists(start):
+                _logger.error("Invalid or missing start node: %s", start)
+                return "", ""
+
+            start_long: str = cmds.ls(start, long=True)[0]
+            selection = [
+                item
+                for item in cmds.ls(selection=True, type="transform", long=True)
+                if item != start_long
+            ]
+            if selection:
+                end = selection[0]
+
+            else:
+                children = (
+                    cmds.listRelatives(
+                        start_long,
+                        children=True,
+                        fullPath=True,
+                        type="joint",
+                    )
+                    or []
+                )
+                if children:
+                    end = children[0]
+
+                else:
+                    _logger.error("Select or specify an end node.")
+                    return "", ""
+
+        elif not start and end:
+            if not cmds.objExists(end):
+                _logger.error("Invalid or missing end node: %s", end)
+                return "", ""
+
+            end_long: str = cmds.ls(end, long=True)[0]
+            selection = [
+                item
+                for item in cmds.ls(selection=True, type="transform", long=True)
+                if item != end_long
+            ]
+            if selection:
+                start = selection[0]
+
+            else:
+                parents: list[str] = (
+                    cmds.listRelatives(
+                        end_long,
+                        parent=True,
+                        fullPath=True,
+                        type="joint",
+                    )
+                    or []
+                )
+                if parents:
+                    start = parents[0]
+
+                else:
+                    _logger.error("Select or specify a start node.")
+                    return "", ""
+
+        for label, node in (("start", start), ("end", end)):
+            if not cmds.objExists(node):
+                _logger.error("Invalid or missing %s node: %s", label, node)
+                return "", ""
+
+        resolved_start: str = cmds.ls(start, long=True)[0]
+        resolved_end: str = cmds.ls(end, long=True)[0]
+        if resolved_start == resolved_end:
+            _logger.error("Start and end nodes must be different.")
+            return "", ""
+
+        return resolved_start, resolved_end
+
+    @dcc.undo
+    def apply_divide_joints(self) -> None:
+        """Validates targets and creates evenly divided joints."""
+        self.save_settings()
+
+        start: str
+        end: str
+        start, end = self._resolve_divide_targets()
+        if not start or not end:
+            return
+
+        settings: Settings = self.tool_settings()
+        created: list[str] = dcc.joint.divide(
+            start,
+            end,
+            divisions=settings.divide_count.value(),
+            parallel=settings.divide_hierarchy.value() == HIERARCHY_PARALLEL,
         )
-        length += pos_b.length(pos_a)
-        temp = child_joint[0]
-        if is_end:
-            break
+        if not created:
+            _logger.error("Could not divide between the specified nodes.")
+            return
 
-    return length
+        cmds.select(*created, replace=True)
+        _logger.info("Done.")
+
+    @dcc.undo
+    def apply_create_from_curve(self) -> None:
+        """Validates selection and creates joint chains from curves/isoparms."""
+        self.save_settings()
+
+        selection: list[str] = cmds.ls(selection=True, flatten=True, long=True)
+        if not selection:
+            _logger.error("Select at least one NURBS curve or isoparm.")
+            return
+
+        curve_candidates: list[str] = []
+        isoparms: list[str] = []
+        seen_isoparms: set[str] = set()
+
+        for item in selection:
+            if "." in item:
+                if (
+                    item not in seen_isoparms
+                    and dcc.surface.parse_isoparm(item) is not None
+                ):
+                    seen_isoparms.add(item)
+                    isoparms.append(item)
+
+            else:
+                curve_candidates.append(item)
+
+        curves: list[str] = (
+            dcc.curve.resolve_curves(curve_candidates)
+            if curve_candidates
+            else []
+        )
+        if not curves and not isoparms:
+            _logger.error("No NURBS curves or isoparms found in selection.")
+            return
+
+        settings: Settings = self.tool_settings()
+        divisions: int = settings.curve_divisions.value()
+        created: list[str] = []
+
+        for curve in curves:
+            created.extend(dcc.joint.create_from_curve(curve, divisions))
+
+        for isoparm in isoparms:
+            created.extend(dcc.joint.create_from_isoparm(isoparm, divisions))
+
+        if not created:
+            _logger.error("Could not create joints from the selection.")
+            return
+
+        cmds.select(*created, replace=True)
+        _logger.info("Done.")
+
+    def apply_copy_orient(self) -> None:
+        """Copies world rotation and local jointOrient from the first node."""
+        self.save_settings()
+
+        selection: list[str] = cmds.ls(
+            selection=True, type="transform", long=True
+        )
+        if not selection:
+            _logger.error("Select a joint or transform to copy orientation.")
+            return
+
+        source: str = selection[0]
+        short_name: str = source.split("|")[-1]
+        self.__copied_world_rot = dcc.space.get_world_rotation(source)
+
+        if cmds.nodeType(source) == "joint":
+            self.__copied_local_orient = dcc.joint.get_local_orient(source)
+            _logger.info("Copied orientation from %s.", short_name)
+
+        else:
+            self.__copied_local_orient = None
+            _logger.warning(
+                "Copied world orientation from %s "
+                "(not a joint; local jointOrient unavailable).",
+                short_name,
+            )
+
+        self.__copy_orient.set_copied_source(short_name)
+        _logger.info("Done.")
+
+    @dcc.undo
+    def apply_paste_orient(self) -> None:
+        """Pastes the copied orientation onto selected joints."""
+        self.save_settings()
+
+        if self.__copied_world_rot is None:
+            _logger.error("No orientation copied yet.")
+            return
+
+        joints: list[str] = cmds.ls(selection=True, type="joint", long=True)
+        if not joints:
+            _logger.error("Select at least one joint to paste orientation.")
+            return
+
+        settings: Settings = self.tool_settings()
+        space: int = settings.orient_copy_space.value()
+        target_uuids: list[str] = [cmds.ls(jnt, uuid=True)[0] for jnt in joints]
+
+        if space == SPACE_WORLD:
+            dcc.joint.set_orient_world(joints, self.__copied_world_rot)
+
+        else:
+            if self.__copied_local_orient is None:
+                _logger.error(
+                    "Copied source is not a joint; local jointOrient is "
+                    "unavailable."
+                )
+                return
+            dcc.joint.set_orient_local(joints, self.__copied_local_orient)
+
+        restored: list[str] = []
+        for uuid in target_uuids:
+            resolved: str = cmds.ls(uuid, long=True)[0]
+            restored.append(resolved)
+
+        if restored:
+            cmds.select(*restored, replace=True)
+
+        _logger.info("Done.")
+
+    @dcc.undo
+    def apply_set_radius(self) -> None:
+        """Applies the configured display radius to selected or all joints."""
+        self.save_settings()
+
+        selection: list[str] = cmds.ls(selection=True, long=True)
+        joints: list[str] = dcc.joint.resolve_targets(
+            selection or None,
+            include_hierarchy=False,
+        )
+        if not joints:
+            _logger.warning("No joints found.")
+            return
+
+        settings: Settings = self.tool_settings()
+        dcc.joint.set_radius(joints, settings.radius.value())
+        _logger.info("Done.")
+
+    @dcc.undo
+    def apply_segment_scale_compensate(self) -> None:
+        """Applies segmentScaleCompensate state to selected or all joints."""
+        self.save_settings()
+
+        selection: list[str] = cmds.ls(selection=True, long=True)
+        joints: list[str] = dcc.joint.resolve_targets(
+            selection or None,
+            include_hierarchy=False,
+        )
+        if not joints:
+            _logger.warning("No joints found.")
+            return
+
+        settings: Settings = self.tool_settings()
+        dcc.joint.set_segment_scale_compensate(
+            joints,
+            enabled=settings.segment_scale_compensate.value(),
+        )
+        _logger.info("Done.")
+
+    @dcc.undo
+    def apply_draw_style(self) -> None:
+        """Applies the configured drawStyle to selected or all joints."""
+        self.save_settings()
+
+        selection: list[str] = cmds.ls(selection=True, long=True)
+        joints: list[str] = dcc.joint.resolve_targets(
+            selection or None,
+            include_hierarchy=False,
+        )
+        if not joints:
+            _logger.warning("No joints found.")
+            return
+
+        settings: Settings = self.tool_settings()
+        dcc.joint.set_draw_style(joints, settings.draw_style.value())
+        _logger.info("Done.")
+
+    @dcc.undo
+    def apply_mirror(self) -> None:
+        """Validates selection and executes joint mirroring."""
+        self.save_settings()
+
+        joints: list[str] = cmds.ls(selection=True, type="joint", long=True)
+        if not joints:
+            _logger.error("Select at least one joint to mirror.")
+            return
+
+        settings: Settings = self.tool_settings()
+        for joint in joints:
+            dcc.joint.mirror(
+                joint,
+                across=settings.across.value(),
+                function=settings.function.value(),
+                search=settings.search.value(),
+                replace=settings.replace.value(),
+            )
+
+        _logger.info("Done.")
 
 
-def is_lock(plug: str) -> bool:
-    '''Is lock.'''
-    return cmds.getAttr(plug, lock=True)
+def main(unique_id: str = "") -> None:
+    """Initializes and displays the main application window.
 
-
-def safe_set_attr(plug: str, value: Any) -> None:
-    '''Save set attribute.'''
-    locked: bool = False
-    if is_lock(plug):
-        cmds.setAttr(plug, lock=False, keyable=True)
-        locked = True
-
-    cmds.setAttr(plug, value)
-    if locked:
-        cmds.setAttr(plug, lock=True, keyable=False)
-
-
-def main(unique_id: str = '') -> None:
-    '''Show window.'''
+    Args:
+        unique_id (str, optional): A unique identifier for restoring
+            window states. Defaults to "".
+    """
     window: MainWindow = MainWindow(unique_id=unique_id)
     window.show()

@@ -38,9 +38,13 @@ from amaterasu.base.dcc.curve.preset import (
     SETTING,
     CurveData,
 )
+from amaterasu.base.dcc.curve.query import (
+    initial_up_vector,
+    normal_at_param,
+    resolve_curves,
+)
 
 __all__: list[str] = [
-    # preset
     "AIM_TARGET",
     "BODY",
     "CAMERA",
@@ -53,7 +57,9 @@ __all__: list[str] = [
     "ROOT",
     "SETTING",
     "CurveData",
-    # create
     "create_curve",
     "create_spherical_grid",
+    "initial_up_vector",
+    "normal_at_param",
+    "resolve_curves",
 ]

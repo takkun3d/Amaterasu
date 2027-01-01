@@ -28,7 +28,11 @@ conventions) to keep tool logic clean and decoupled from direct DCC API calls.
 
 from __future__ import annotations
 
-from amaterasu.base.dcc.node.dag import to_dag_path, to_shape_dag_path
+from amaterasu.base.dcc.node.dag import (
+    iter_by_uuid,
+    to_dag_path,
+    to_shape_dag_path,
+)
 from amaterasu.base.dcc.node.display import set_display_local_axis, set_xray
 from amaterasu.base.dcc.node.drawing import (
     INDEX_COLOR_NAMES,
@@ -36,7 +40,11 @@ from amaterasu.base.dcc.node.drawing import (
     set_drawing_index_color,
     set_drawing_rgb_color,
 )
-from amaterasu.base.dcc.node.hierarchy import get_children
+from amaterasu.base.dcc.node.hierarchy import (
+    filter_root_nodes,
+    get_children,
+    unparented_children,
+)
 from amaterasu.base.dcc.node.history import (
     delete_history,
     hide_history,
@@ -62,11 +70,13 @@ __all__: list[str] = [
     "clear_drawing_color",
     "clear_outliner_color",
     "delete_history",
+    "filter_root_nodes",
     "get_children",
     "get_namespace",
     "get_namespace_group",
     "get_namespaces",
     "hide_history",
+    "iter_by_uuid",
     "normalize_shading_engine_name",
     "normalize_shape_name",
     "remove_intermediate_objects",
@@ -80,4 +90,5 @@ __all__: list[str] = [
     "sort",
     "to_dag_path",
     "to_shape_dag_path",
+    "unparented_children",
 ]

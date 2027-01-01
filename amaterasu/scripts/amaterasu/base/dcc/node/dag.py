@@ -21,6 +21,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Generator
+
+from maya import cmds
 from maya.api import OpenMaya
 
 
@@ -52,3 +55,21 @@ def to_shape_dag_path(node: OpenMaya.MDagPath) -> OpenMaya.MDagPath:
         shape_dag.extendToShape()
 
     return shape_dag
+
+
+def iter_by_uuid(nodes: list[str]) -> Generator[str, None, None]:
+    """Yields current full DAG paths for nodes tracked by UUID.
+
+    Args:
+        nodes (list[str]): Node names or DAG paths to iterate over.
+
+    Yields:
+        Generator[str, None, None]: Resolved full DAG path for each existing
+            node.
+    """
+    uuids: list[str] = [cmds.ls(node, uuid=True)[0] for node in nodes]
+    for uuid in uuids:
+        # resolved: list[str] = cmds.ls(uuid, long=True) or []
+        # if resolved:
+        #     yield resolved[0]
+        yield cmds.ls(uuid, long=True)[0]

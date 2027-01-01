@@ -25,13 +25,17 @@ It handles attribute modifications and safely catches runtime errors.
 """
 
 from __future__ import annotations
+
 from maya import cmds
+
 from amaterasu.base import utils
+from amaterasu.base.dcc.attribute.lock import safe_set_attr
 
 
 def set_display_local_axis(
     state: bool,
     nodes: list[str] | None = None,
+    force: bool = False,
 ) -> utils.Result:
     """Sets the display state of the local axis for the specified nodes.
 
@@ -39,6 +43,8 @@ def set_display_local_axis(
         state (bool): True to show the local axis, False to hide it.
         nodes (list[str] | None, optional): A list of Maya node names to
             process. Defaults to None, which uses the current selection.
+        force (bool, optional): If True, temporarily unlocks the attribute
+            when locked. Defaults to False.
 
     Returns:
         utils.Result: An object containing the success or failure states
@@ -54,9 +60,13 @@ def set_display_local_axis(
 
     for node in nodes:
         try:
-            cmds.setAttr(f"{node}.displayLocalAxis", state)
+            plug: str = f"{node}.displayLocalAxis"
+            if force:
+                safe_set_attr(plug, state)
+            else:
+                cmds.setAttr(plug, state)
 
-        except RuntimeError as e:
+        except (RuntimeError, ValueError) as e:
             reason: str = str(e).split(":", maxsplit=1)[-1].strip()
             result.add_failure(node, reason)
 
