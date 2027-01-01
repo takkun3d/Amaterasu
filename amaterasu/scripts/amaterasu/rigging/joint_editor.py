@@ -17,13 +17,11 @@
 # LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 # OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 # SOFTWARE.
-"""Provides tools to orient, mirror, lock, and manage Maya joints."""
+"""Provides tools to create, orient, mirror, lock, and manage Maya joints."""
 
 from __future__ import annotations
 
-import math
 from functools import partial
-from itertools import pairwise
 from typing import Any
 
 from maya import cmds
@@ -38,15 +36,10 @@ _logger: utils.Logger = utils.get_logger(__product__)
 
 ICON_SIZE: QtCore.QSize = QtCore.QSize(24, 24)
 
-# TODO: Move joint constants and helpers to amaterasu.base.dcc.joint.
-MIRROR_PLANES: tuple[str, ...] = ("XY", "YZ", "XZ")
-MIRROR_PLANE_FLAGS: tuple[str, ...] = ("mirrorXY", "mirrorYZ", "mirrorXZ")
-MIRROR_FUNCTIONS: tuple[str, ...] = ("Behavior", "Orientation")
-JOINT_ORIENT_ATTRS: tuple[str, ...] = ("jo", "jox", "joy", "joz")
-
 PLACEMENT_CENTER: int = 0
 PLACEMENT_EACH: int = 1
 PLACEMENT_MODES: tuple[str, ...] = ("Center", "Each")
+
 ORIENTATION_WORLD: int = 0
 ORIENTATION_COMPONENT: int = 1
 ORIENTATION_MODES: tuple[str, ...] = ("World", "Component")
@@ -54,12 +47,6 @@ ORIENTATION_MODES: tuple[str, ...] = ("World", "Component")
 HIERARCHY_CHAIN: int = 0
 HIERARCHY_PARALLEL: int = 1
 HIERARCHY_MODES: tuple[str, ...] = ("Chain", "Parallel")
-
-DRAW_STYLE_BONE: int = 0
-DRAW_STYLE_BOX: int = 1
-DRAW_STYLE_NONE: int = 2
-DRAW_STYLE_JOINT: int = 3
-DRAW_STYLES: tuple[str, ...] = ("Bone", "Multi-child as Box", "None", "Joint")
 
 SPACE_WORLD: int = 0
 SPACE_LOCAL: int = 1
@@ -101,15 +88,23 @@ class Settings(framework.ToolSettings):
 
     window_geo: framework.Variant[str] = framework.Variant("")
     current_tab: framework.Variant[int] = framework.Variant(0)
-    create_placement: framework.Variant[int] = framework.Variant(0)
-    create_orientation: framework.Variant[int] = framework.Variant(1)
+    create_placement: framework.Variant[int] = framework.Variant(
+        PLACEMENT_CENTER
+    )
+    create_orientation: framework.Variant[int] = framework.Variant(
+        ORIENTATION_COMPONENT
+    )
     divide_count: framework.Variant[int] = framework.Variant(2)
-    divide_hierarchy: framework.Variant[int] = framework.Variant(0)
+    divide_hierarchy: framework.Variant[int] = framework.Variant(
+        HIERARCHY_CHAIN
+    )
     curve_divisions: framework.Variant[int] = framework.Variant(4)
-    radius: framework.Variant[float] = framework.Variant(1.0)
     orient_copy_space: framework.Variant[int] = framework.Variant(SPACE_WORLD)
+    radius: framework.Variant[float] = framework.Variant(1.0)
     segment_scale_compensate: framework.Variant[bool] = framework.Variant(False)
-    draw_style: framework.Variant[int] = framework.Variant(DRAW_STYLE_BONE)
+    draw_style: framework.Variant[int] = framework.Variant(
+        dcc.joint.DRAW_STYLE_BONE
+    )
     across: framework.Variant[int] = framework.Variant(1)
     function: framework.Variant[int] = framework.Variant(0)
     search: framework.Variant[str] = framework.Variant("_L_")
@@ -602,7 +597,7 @@ class DrawStyleWidget(QtWidgets.QWidget):
         main_layout.addLayout(form_layout)
 
         self.__draw_style: QtWidgets.QComboBox = QtWidgets.QComboBox(self)
-        self.__draw_style.addItems(DRAW_STYLES)
+        self.__draw_style.addItems(dcc.joint.DRAW_STYLES)
         form_layout.addRow(widgets.FormLabel("Draw Style"), self.__draw_style)
 
         button: QtWidgets.QPushButton = QtWidgets.QPushButton(
@@ -662,11 +657,11 @@ class MirrorJointWidget(QtWidgets.QWidget):
         main_layout.addLayout(form_layout)
 
         self.__across: QtWidgets.QComboBox = QtWidgets.QComboBox(self)
-        self.__across.addItems(MIRROR_PLANES)
+        self.__across.addItems(dcc.joint.MIRROR_PLANES)
         form_layout.addRow(widgets.FormLabel("Across"), self.__across)
 
         self.__function: QtWidgets.QComboBox = QtWidgets.QComboBox(self)
-        self.__function.addItems(MIRROR_FUNCTIONS)
+        self.__function.addItems(dcc.joint.MIRROR_FUNCTIONS)
         form_layout.addRow(widgets.FormLabel("Function"), self.__function)
 
         self.__search: QtWidgets.QLineEdit = QtWidgets.QLineEdit(self)
@@ -767,7 +762,7 @@ class UtilitiesWidget(QtWidgets.QWidget):
         layout: QtWidgets.QVBoxLayout = QtWidgets.QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
 
-        # Row 1: Primary axis, secondary axis, and general joint utilities
+        # Row 1: Primary axis, secondary axis, and chain alignment utilities
         row_1: QtWidgets.QHBoxLayout = QtWidgets.QHBoxLayout()
         layout.addLayout(row_1)
         self._add_icon_button(
@@ -830,18 +825,6 @@ class UtilitiesWidget(QtWidgets.QWidget):
             "Planarize Joint Chain - XY Plane / Rotate Z",
             partial(self.planarize_joint_chain, dcc.space.AXIS_Z),
         )
-        # self._add_icon_button(
-        #     row_1,
-        #     "a_scale.png",
-        #     "Fix Segment Scale Compensate",
-        #     self.fix_segment_scale_compensate,
-        # )
-        # self._add_icon_button(
-        #     row_1,
-        #     "a_one.png",
-        #     "Reset Radius to 1 (Selected hierarchy, or all if none selected)",
-        #     self.set_radius_to_one,
-        # )
         row_1.addStretch(True)
 
         # Row 2: Display, selection, and attribute lock utilities
@@ -949,8 +932,9 @@ class UtilitiesWidget(QtWidgets.QWidget):
             _logger.error("Select at least one joint to aim.")
             return
 
-        aim_at_child(joints)
+        dcc.joint.aim_at_child(joints)
         cmds.select(*joints, replace=True)
+        _logger.info("Done.")
 
     @dcc.undo
     def reverse_primary_axis(self) -> None:
@@ -960,8 +944,9 @@ class UtilitiesWidget(QtWidgets.QWidget):
             _logger.error("Select at least one joint to reverse.")
             return
 
-        reverse_primary_axis(joints)
+        dcc.joint.reverse_primary_axis(joints)
         cmds.select(*joints, replace=True)
+        _logger.info("Done.")
 
     @dcc.undo
     def set_same_as_parent(self) -> None:
@@ -971,8 +956,9 @@ class UtilitiesWidget(QtWidgets.QWidget):
             _logger.error("Select at least one joint.")
             return
 
-        set_same_as_parent(joints)
+        dcc.joint.set_same_as_parent(joints)
         cmds.select(*joints, replace=True)
+        _logger.info("Done.")
 
     @dcc.undo
     def twist_joints(self, degree: float) -> None:
@@ -986,8 +972,9 @@ class UtilitiesWidget(QtWidgets.QWidget):
             _logger.error("Select at least one joint to twist.")
             return
 
-        twist_joints(joints, degree)
+        dcc.joint.twist(joints, degree)
         cmds.select(*joints, replace=True)
+        _logger.info("Done.")
 
     @dcc.undo
     def lock_transform(self) -> None:
@@ -1000,6 +987,7 @@ class UtilitiesWidget(QtWidgets.QWidget):
         dcc.attribute.set_locked(
             joints, dcc.attribute.TRANSFORM_ATTRS, True, keyable=False
         )
+        _logger.info("Done.")
 
     @dcc.undo
     def unlock_transform(self) -> None:
@@ -1012,6 +1000,7 @@ class UtilitiesWidget(QtWidgets.QWidget):
         dcc.attribute.set_locked(
             joints, dcc.attribute.TRANSFORM_ATTRS, False, keyable=True
         )
+        _logger.info("Done.")
 
     @dcc.undo
     def lock_joint_orient(self) -> None:
@@ -1022,8 +1011,9 @@ class UtilitiesWidget(QtWidgets.QWidget):
             return
 
         dcc.attribute.set_locked(
-            joints, JOINT_ORIENT_ATTRS, True, keyable=False
+            joints, dcc.joint.JOINT_ORIENT_ATTRS, True, keyable=False
         )
+        _logger.info("Done.")
 
     @dcc.undo
     def unlock_joint_orient(self) -> None:
@@ -1034,8 +1024,9 @@ class UtilitiesWidget(QtWidgets.QWidget):
             return
 
         dcc.attribute.set_locked(
-            joints, JOINT_ORIENT_ATTRS, False, keyable=False
+            joints, dcc.joint.JOINT_ORIENT_ATTRS, False, keyable=False
         )
+        _logger.info("Done.")
 
     @dcc.undo
     def lock_and_hide(self) -> None:
@@ -1049,10 +1040,12 @@ class UtilitiesWidget(QtWidgets.QWidget):
             joints, dcc.attribute.TRANSFORM_ATTRS, True, keyable=False
         )
         dcc.attribute.set_locked(
-            joints, JOINT_ORIENT_ATTRS, True, keyable=False
+            joints, dcc.joint.JOINT_ORIENT_ATTRS, True, keyable=False
         )
         for joint in joints:
             dcc.attribute.safe_set_attr(f"{joint}.v", False)
+
+        _logger.info("Done.")
 
     @dcc.undo
     def unlock_and_show(self) -> None:
@@ -1066,10 +1059,12 @@ class UtilitiesWidget(QtWidgets.QWidget):
             joints, dcc.attribute.TRANSFORM_ATTRS, False, keyable=True
         )
         dcc.attribute.set_locked(
-            joints, JOINT_ORIENT_ATTRS, False, keyable=False
+            joints, dcc.joint.JOINT_ORIENT_ATTRS, False, keyable=False
         )
         for joint in joints:
             dcc.attribute.safe_set_attr(f"{joint}.v", True)
+
+        _logger.info("Done.")
 
     @dcc.undo
     def straighten_joint_chain(self) -> None:
@@ -1081,47 +1076,26 @@ class UtilitiesWidget(QtWidgets.QWidget):
             )
             return
 
-        if not straighten_joint_chain(selection[0], selection[1]):
+        if not dcc.joint.straighten_chain(selection[0], selection[1]):
             _logger.error(
                 "Could not find a valid hierarchy between the selected joints."
             )
             return
 
         cmds.select(*selection, replace=True)
-
-    # @dcc.undo
-    # def fix_segment_scale_compensate(self) -> None:
-    #     """Disables segmentScaleCompensate and links parent scale plugs."""
-    #     joints: list[str] = cmds.ls(selection=True, type="joint", long=True)
-    #     if not joints:
-    #         _logger.error("Select at least one joint.")
-    #         return
-
-    #     fix_segment_scale_compensate(joints)
-
-    # @dcc.undo
-    # def set_radius_to_one(self) -> None:
-    #     """Sets display radius to 1.0 for target joints or all scene joints."""
-    #     selection: list[str] = cmds.ls(selection=True, long=True)
-    #     joints: list[str] = resolve_target_joints(selection or None)
-    #     if not joints:
-    #         _logger.warning("No joints found.")
-    #         return
-
-    #     for joint in joints:
-    #         dcc.attribute.safe_set_attr(f"{joint}.radius", 1.0)
+        _logger.info("Done.")
 
     @dcc.undo
     def remove_color(self) -> None:
         """Disables object wireframe color for target or all scene joints."""
         selection: list[str] = cmds.ls(selection=True, long=True)
-        joints: list[str] = resolve_target_joints(selection or None)
+        joints: list[str] = dcc.joint.resolve_targets(selection or None)
         if not joints:
             _logger.warning("No joints found.")
             return
 
-        for joint in joints:
-            dcc.attribute.safe_set_attr(f"{joint}.useObjectColor", 0)
+        dcc.joint.clear_object_color(joints)
+        _logger.info("Done.")
 
     @dcc.undo
     def set_display_local_axis(self, visible: bool) -> None:
@@ -1131,7 +1105,7 @@ class UtilitiesWidget(QtWidgets.QWidget):
             visible (bool): True to show local axes, False to hide them.
         """
         selection: list[str] = cmds.ls(selection=True, long=True)
-        joints: list[str] = resolve_target_joints(
+        joints: list[str] = dcc.joint.resolve_targets(
             selection or None,
             include_hierarchy=False,
         )
@@ -1140,18 +1114,20 @@ class UtilitiesWidget(QtWidgets.QWidget):
             return
 
         dcc.node.set_display_local_axis(visible, joints, force=True)
+        _logger.info("Done.")
 
     @dcc.undo
     def select_end_joints(self) -> None:
         """Selects leaf joints under selection or across the entire scene."""
         selection: list[str] = cmds.ls(selection=True, long=True)
-        end_joints: list[str] = find_end_joints(selection or None)
+        end_joints: list[str] = dcc.joint.find_end_joints(selection or None)
         if not end_joints:
             _logger.warning("No end joints found.")
             cmds.select(clear=True)
             return
 
         cmds.select(*end_joints, replace=True)
+        _logger.info("Done.")
 
     @dcc.undo
     def unify_chain_orient(self) -> None:
@@ -1161,16 +1137,21 @@ class UtilitiesWidget(QtWidgets.QWidget):
             _logger.error("Select at least one root joint to unify.")
             return
 
-        unify_joint_chain_orient(joints)
+        dcc.joint.unify_chain_orient(joints)
         cmds.select(*joints, replace=True)
+        _logger.info("Done.")
 
     @dcc.undo
-    def planarize_joint_chain(self, hinge_axis: int = dcc.space.AXIS_Y) -> None:
+    def planarize_joint_chain(
+        self,
+        hinge_axis: int = dcc.space.AXIS_Y,
+    ) -> None:
         """Aligns a joint chain onto a single plane for clean IK behavior.
 
         Args:
             hinge_axis (int, optional): Plane normal / hinge rotation axis
-                (dcc.space.AXIS_Y for XZ plane, dcc.space.AXIS_Z for XY plane). Defaults to dcc.space.AXIS_Y.
+                (AXIS_Y for XZ plane, AXIS_Z for XY plane).
+                Defaults to dcc.space.AXIS_Y.
         """
         selection: list[str] = cmds.ls(selection=True, type="joint", long=True)
         if len(selection) < 2:
@@ -1180,13 +1161,14 @@ class UtilitiesWidget(QtWidgets.QWidget):
             )
             return
 
-        if not planarize_joint_chain(selection, hinge_axis=hinge_axis):
+        if not dcc.joint.planarize_chain(selection, hinge_axis=hinge_axis):
             _logger.error(
                 "Could not find a valid chain of at least three joints."
             )
             return
 
         cmds.select(*selection, replace=True)
+        _logger.info("Done.")
 
 
 class MainWindow(framework.ToolWindow[Settings]):
@@ -1298,8 +1280,8 @@ class MainWindow(framework.ToolWindow[Settings]):
         self.__tab_widget.addTab(
             self._create_tab_page(
                 self.__create_from_selection,
-                self.__divide_joint,
                 self.__create_from_curve,
+                self.__divide_joint,
             ),
             "Create",
         )
@@ -1392,7 +1374,7 @@ class MainWindow(framework.ToolWindow[Settings]):
             return
 
         settings: Settings = self.tool_settings()
-        created: list[str] = create_joints_from_selection(
+        created: list[str] = dcc.joint.create_from_selection(
             selection,
             each=settings.create_placement.value() == PLACEMENT_EACH,
             align=settings.create_orientation.value() == ORIENTATION_COMPONENT,
@@ -1404,6 +1386,7 @@ class MainWindow(framework.ToolWindow[Settings]):
             return
 
         cmds.select(*created, replace=True)
+        _logger.info("Done.")
 
     def _resolve_divide_targets(self) -> tuple[str, str]:
         """Resolves start and end nodes from UI pickers or current selection.
@@ -1432,13 +1415,16 @@ class MainWindow(framework.ToolWindow[Settings]):
                     )
                     if children:
                         start, end = selection[0], children[0]
+
                 if not end:
                     _logger.error(
                         "Select two nodes, or a joint with a child joint."
                     )
                     return "", ""
+
             elif len(selection) >= 2:
                 start, end = selection[0], selection[1]
+
             else:
                 _logger.error("Select start and end nodes to divide.")
                 return "", ""
@@ -1447,6 +1433,7 @@ class MainWindow(framework.ToolWindow[Settings]):
             if not cmds.objExists(start):
                 _logger.error("Invalid or missing start node: %s", start)
                 return "", ""
+
             start_long: str = cmds.ls(start, long=True)[0]
             selection = [
                 item
@@ -1455,6 +1442,7 @@ class MainWindow(framework.ToolWindow[Settings]):
             ]
             if selection:
                 end = selection[0]
+
             else:
                 children = (
                     cmds.listRelatives(
@@ -1467,6 +1455,7 @@ class MainWindow(framework.ToolWindow[Settings]):
                 )
                 if children:
                     end = children[0]
+
                 else:
                     _logger.error("Select or specify an end node.")
                     return "", ""
@@ -1475,6 +1464,7 @@ class MainWindow(framework.ToolWindow[Settings]):
             if not cmds.objExists(end):
                 _logger.error("Invalid or missing end node: %s", end)
                 return "", ""
+
             end_long: str = cmds.ls(end, long=True)[0]
             selection = [
                 item
@@ -1483,6 +1473,7 @@ class MainWindow(framework.ToolWindow[Settings]):
             ]
             if selection:
                 start = selection[0]
+
             else:
                 parents: list[str] = (
                     cmds.listRelatives(
@@ -1495,6 +1486,7 @@ class MainWindow(framework.ToolWindow[Settings]):
                 )
                 if parents:
                     start = parents[0]
+
                 else:
                     _logger.error("Select or specify a start node.")
                     return "", ""
@@ -1524,7 +1516,7 @@ class MainWindow(framework.ToolWindow[Settings]):
             return
 
         settings: Settings = self.tool_settings()
-        created: list[str] = divide_joints(
+        created: list[str] = dcc.joint.divide(
             start,
             end,
             divisions=settings.divide_count.value(),
@@ -1535,6 +1527,7 @@ class MainWindow(framework.ToolWindow[Settings]):
             return
 
         cmds.select(*created, replace=True)
+        _logger.info("Done.")
 
     @dcc.undo
     def apply_create_from_curve(self) -> None:
@@ -1558,6 +1551,7 @@ class MainWindow(framework.ToolWindow[Settings]):
                 ):
                     seen_isoparms.add(item)
                     isoparms.append(item)
+
             else:
                 curve_candidates.append(item)
 
@@ -1575,16 +1569,17 @@ class MainWindow(framework.ToolWindow[Settings]):
         created: list[str] = []
 
         for curve in curves:
-            created.extend(create_joints_from_curve(curve, divisions))
+            created.extend(dcc.joint.create_from_curve(curve, divisions))
 
         for isoparm in isoparms:
-            created.extend(create_joints_from_isoparm(isoparm, divisions))
+            created.extend(dcc.joint.create_from_isoparm(isoparm, divisions))
 
         if not created:
             _logger.error("Could not create joints from the selection.")
             return
 
         cmds.select(*created, replace=True)
+        _logger.info("Done.")
 
     def apply_copy_orient(self) -> None:
         """Copies world rotation and local jointOrient from the first node."""
@@ -1602,8 +1597,9 @@ class MainWindow(framework.ToolWindow[Settings]):
         self.__copied_world_rot = dcc.space.get_world_rotation(source)
 
         if cmds.nodeType(source) == "joint":
-            self.__copied_local_orient = get_local_joint_orient(source)
+            self.__copied_local_orient = dcc.joint.get_local_orient(source)
             _logger.info("Copied orientation from %s.", short_name)
+
         else:
             self.__copied_local_orient = None
             _logger.warning(
@@ -1613,6 +1609,7 @@ class MainWindow(framework.ToolWindow[Settings]):
             )
 
         self.__copy_orient.set_copied_source(short_name)
+        _logger.info("Done.")
 
     @dcc.undo
     def apply_paste_orient(self) -> None:
@@ -1633,7 +1630,8 @@ class MainWindow(framework.ToolWindow[Settings]):
         target_uuids: list[str] = [cmds.ls(jnt, uuid=True)[0] for jnt in joints]
 
         if space == SPACE_WORLD:
-            set_joint_orient_world(joints, self.__copied_world_rot)
+            dcc.joint.set_orient_world(joints, self.__copied_world_rot)
+
         else:
             if self.__copied_local_orient is None:
                 _logger.error(
@@ -1641,15 +1639,17 @@ class MainWindow(framework.ToolWindow[Settings]):
                     "unavailable."
                 )
                 return
-            set_joint_orient_local(joints, self.__copied_local_orient)
+            dcc.joint.set_orient_local(joints, self.__copied_local_orient)
 
         restored: list[str] = []
         for uuid in target_uuids:
-            resolved: list[str] = cmds.ls(uuid, long=True) or []
-            if resolved:
-                restored.append(resolved[0])
+            resolved: str = cmds.ls(uuid, long=True)[0]
+            restored.append(resolved)
+
         if restored:
             cmds.select(*restored, replace=True)
+
+        _logger.info("Done.")
 
     @dcc.undo
     def apply_set_radius(self) -> None:
@@ -1657,7 +1657,7 @@ class MainWindow(framework.ToolWindow[Settings]):
         self.save_settings()
 
         selection: list[str] = cmds.ls(selection=True, long=True)
-        joints: list[str] = resolve_target_joints(
+        joints: list[str] = dcc.joint.resolve_targets(
             selection or None,
             include_hierarchy=False,
         )
@@ -1666,7 +1666,8 @@ class MainWindow(framework.ToolWindow[Settings]):
             return
 
         settings: Settings = self.tool_settings()
-        set_joint_radius(joints, settings.radius.value())
+        dcc.joint.set_radius(joints, settings.radius.value())
+        _logger.info("Done.")
 
     @dcc.undo
     def apply_segment_scale_compensate(self) -> None:
@@ -1674,7 +1675,7 @@ class MainWindow(framework.ToolWindow[Settings]):
         self.save_settings()
 
         selection: list[str] = cmds.ls(selection=True, long=True)
-        joints: list[str] = resolve_target_joints(
+        joints: list[str] = dcc.joint.resolve_targets(
             selection or None,
             include_hierarchy=False,
         )
@@ -1683,10 +1684,11 @@ class MainWindow(framework.ToolWindow[Settings]):
             return
 
         settings: Settings = self.tool_settings()
-        set_segment_scale_compensate(
+        dcc.joint.set_segment_scale_compensate(
             joints,
             enabled=settings.segment_scale_compensate.value(),
         )
+        _logger.info("Done.")
 
     @dcc.undo
     def apply_draw_style(self) -> None:
@@ -1694,7 +1696,7 @@ class MainWindow(framework.ToolWindow[Settings]):
         self.save_settings()
 
         selection: list[str] = cmds.ls(selection=True, long=True)
-        joints: list[str] = resolve_target_joints(
+        joints: list[str] = dcc.joint.resolve_targets(
             selection or None,
             include_hierarchy=False,
         )
@@ -1703,7 +1705,8 @@ class MainWindow(framework.ToolWindow[Settings]):
             return
 
         settings: Settings = self.tool_settings()
-        set_joint_draw_style(joints, settings.draw_style.value())
+        dcc.joint.set_draw_style(joints, settings.draw_style.value())
+        _logger.info("Done.")
 
     @dcc.undo
     def apply_mirror(self) -> None:
@@ -1717,7 +1720,7 @@ class MainWindow(framework.ToolWindow[Settings]):
 
         settings: Settings = self.tool_settings()
         for joint in joints:
-            mirror_joint(
+            dcc.joint.mirror(
                 joint,
                 across=settings.across.value(),
                 function=settings.function.value(),
@@ -1725,1261 +1728,7 @@ class MainWindow(framework.ToolWindow[Settings]):
                 replace=settings.replace.value(),
             )
 
-
-# ==============================================================================
-#
-# Functions (TODO: Move reusable helpers to amaterasu.base.dcc)
-#
-# ==============================================================================
-
-
-def _apply_world_rotation_to_orient(
-    joint: str,
-    world_rot_matrix: OpenMaya.MMatrix,
-) -> None:
-    """Applies a world-space rotation matrix directly to a joint's jointOrient.
-
-    Resets rotate and rotateAxis to zero so the orientation lives solely in
-    jointOrient.
-
-    Args:
-        joint (str): Target joint name or DAG path.
-        world_rot_matrix (OpenMaya.MMatrix): Desired world-space rotation
-            matrix.
-    """
-    parent_rot: OpenMaya.MMatrix = dcc.space.extract_rotation(
-        dcc.node.to_dag_path(joint).exclusiveMatrix()
-    )
-    local_rot: OpenMaya.MMatrix = world_rot_matrix * parent_rot.inverse()
-    euler: OpenMaya.MEulerRotation = OpenMaya.MEulerRotation.decompose(
-        local_rot, OpenMaya.MEulerRotation.kXYZ
-    )
-
-    cmds.setAttr(f"{joint}.r", 0.0, 0.0, 0.0)
-    cmds.setAttr(f"{joint}.ra", 0.0, 0.0, 0.0)
-    cmds.setAttr(
-        f"{joint}.jo",
-        math.degrees(euler.x),
-        math.degrees(euler.y),
-        math.degrees(euler.z),
-    )
-
-
-def _rotate_joints_around_local_axis(
-    joints: list[str],
-    axis: int,
-    degree: float,
-) -> None:
-    """Rotates joints around a local axis and bakes the result to jointOrient.
-
-    Args:
-        joints (list[str]): Target joint names or DAG paths.
-        axis (int): Local axis index to rotate around (0: X, 1: Y, 2: Z).
-        degree (float): Rotation angle in degrees.
-    """
-    axis_vec: OpenMaya.MVector = OpenMaya.MVector(*dcc.space.AXIS_VECTORS[axis])
-    delta_mat: OpenMaya.MMatrix = OpenMaya.MQuaternion(
-        math.radians(degree), axis_vec
-    ).asMatrix()
-
-    for joint in dcc.node.iter_by_uuid(joints):
-        curr_world_rot: OpenMaya.MMatrix = dcc.space.get_world_rotation(joint)
-        target_world_rot: OpenMaya.MMatrix = delta_mat * curr_world_rot
-        with (
-            dcc.node.unparented_children(joint),
-            dcc.attribute.unlocked_attributes([joint]),
-        ):
-            _apply_world_rotation_to_orient(joint, target_world_rot)
-
-
-def _find_joint_chain(start_joint: str, end_joint: str) -> list[str]:
-    """Finds the ordered joint hierarchy between two joints.
-
-    Args:
-        start_joint (str): Start joint DAG path.
-        end_joint (str): End joint DAG path.
-
-    Returns:
-        list[str]: Ordered full DAG paths from start_joint to end_joint,
-            or an empty list if end_joint is not a descendant of start_joint.
-    """
-    chain: list[str] = [end_joint]
-    curr: str = end_joint
-    while curr != start_joint:
-        parents: list[str] = (
-            cmds.listRelatives(curr, parent=True, fullPath=True, type="joint")
-            or []
-        )
-        if not parents:
-            return []
-        curr = parents[0]
-        chain.append(curr)
-
-    chain.reverse()
-    return chain
-
-
-def resolve_target_joints(
-    nodes: list[str] | None = None,
-    include_hierarchy: bool = True,
-) -> list[str]:
-    """Resolves target joints from given nodes or the entire scene.
-
-    If no nodes are provided, returns all joints in the scene. Otherwise,
-    collects joints from the given nodes and optionally their descendants.
-
-    Args:
-        nodes (list[str] | None, optional): Source node names or DAG paths.
-            Defaults to None.
-        include_hierarchy (bool, optional): Whether to include descendant
-            joints under the given nodes. Defaults to True.
-
-    Returns:
-        list[str]: Unique full DAG paths of resolved target joints.
-    """
-    if not nodes:
-        return cmds.ls(type="joint", long=True) or []
-
-    resolved: list[str] = []
-    seen: set[str] = set()
-
-    for node in cmds.ls(*nodes, long=True) or []:
-        if cmds.nodeType(node) == "joint" and node not in seen:
-            seen.add(node)
-            resolved.append(node)
-
-        if include_hierarchy:
-            descendants: list[str] = (
-                cmds.listRelatives(
-                    node, allDescendents=True, fullPath=True, type="joint"
-                )
-                or []
-            )
-            for child in descendants:
-                if child not in seen:
-                    seen.add(child)
-                    resolved.append(child)
-
-    return resolved
-
-
-def aim_at_child(
-    joints: list[str],
-    primary_axis: int = dcc.space.AXIS_X,
-    secondary_axis: int = dcc.space.AXIS_Y,
-) -> None:
-    """Aims each joint's primary axis toward its first child transform.
-
-    Args:
-        joints (list[str]): Target joint names or DAG paths.
-        primary_axis (int, optional): Primary aim axis index.
-            Defaults to dcc.space.AXIS_X.
-        secondary_axis (int, optional): Secondary up axis index.
-            Defaults to dcc.space.AXIS_Y.
-    """
-    for joint in dcc.node.iter_by_uuid(joints):
-        with dcc.node.unparented_children(joint) as children:
-            if not children:
-                continue
-
-            aim_vec: OpenMaya.MVector = dcc.space.get_world_position(
-                children[0]
-            ) - dcc.space.get_world_position(joint)
-            if aim_vec.length() < 1e-6:
-                continue
-
-            curr_world_rot: OpenMaya.MMatrix = dcc.space.get_world_rotation(
-                joint
-            )
-            up_vec: OpenMaya.MVector = dcc.space.axis_vector(
-                curr_world_rot, secondary_axis
-            )
-            target_world_rot: OpenMaya.MMatrix = dcc.space.aim_matrix(
-                aim_vec, up_vec, primary_axis, secondary_axis
-            )
-
-            with dcc.attribute.unlocked_attributes([joint]):
-                _apply_world_rotation_to_orient(joint, target_world_rot)
-
-
-def reverse_primary_axis(
-    joints: list[str],
-    primary_axis: int = dcc.space.AXIS_X,
-    secondary_axis: int = dcc.space.AXIS_Y,
-) -> None:
-    """Reverses the primary axis orientation while preserving the up axis.
-
-    Args:
-        joints (list[str]): Target joint names or DAG paths.
-        primary_axis (int, optional): Primary axis index to reverse.
-            Defaults to dcc.space.AXIS_X.
-        secondary_axis (int, optional): Secondary up axis index to preserve.
-            Defaults to dcc.space.AXIS_Y.
-
-    Raises:
-        ValueError: If primary_axis and secondary_axis are identical.
-    """
-    if primary_axis == secondary_axis:
-        raise ValueError("primary_axis and secondary_axis must be different.")
-
-    _rotate_joints_around_local_axis(joints, secondary_axis, 180.0)
-
-
-def set_same_as_parent(joints: list[str]) -> None:
-    """Resets joint orientation to match its parent node.
-
-    Args:
-        joints (list[str]): Target joint names or DAG paths.
-    """
-    for joint in dcc.node.iter_by_uuid(joints):
-        parent: list[str] = (
-            cmds.listRelatives(joint, parent=True, fullPath=True) or []
-        )
-        if not parent:
-            continue
-
-        with (
-            dcc.node.unparented_children(joint),
-            dcc.attribute.unlocked_attributes([joint]),
-        ):
-            cmds.setAttr(f"{joint}.r", 0.0, 0.0, 0.0)
-            cmds.setAttr(f"{joint}.ra", 0.0, 0.0, 0.0)
-            cmds.setAttr(f"{joint}.jo", 0.0, 0.0, 0.0)
-
-
-def twist_joints(
-    joints: list[str],
-    degree: float,
-    primary_axis: int = dcc.space.AXIS_X,
-) -> None:
-    """Twists joints around their local primary axis and bakes to jointOrient.
-
-    Args:
-        joints (list[str]): Target joint names or DAG paths.
-        degree (float): The twist angle in degrees.
-        primary_axis (int, optional): Primary axis index to rotate around.
-            Defaults to dcc.space.AXIS_X.
-    """
-    _rotate_joints_around_local_axis(joints, primary_axis, degree)
-
-
-def mirror_joint(
-    joint: str,
-    across: int = 1,
-    function: int = 0,
-    search: str = "",
-    replace: str = "",
-) -> list[str]:
-    """Mirrors a joint hierarchy across the specified plane.
-
-    Args:
-        joint (str): Root joint name or DAG path to mirror.
-        across (int, optional): Mirror plane index (0: XY, 1: YZ, 2: XZ).
-            Defaults to 1.
-        function (int, optional): Mirror function index
-            (0: Behavior, 1: Orientation). Defaults to 0.
-        search (str, optional): Substring to search in joint names.
-            Defaults to "".
-        replace (str, optional): Replacement substring for mirrored names.
-            Defaults to "".
-
-    Returns:
-        list[str]: Names of the newly created mirrored joints.
-    """
-    descendants: list[str] = (
-        cmds.listRelatives(
-            joint, allDescendents=True, fullPath=True, type="transform"
-        )
-        or []
-    )
-    kwargs: dict[str, Any] = {
-        MIRROR_PLANE_FLAGS[across]: True,
-        "mirrorBehavior": function == 0,
-        "searchReplace": (search, replace),
-    }
-
-    with dcc.attribute.unlocked_attributes([joint, *descendants]):
-        return cmds.mirrorJoint(joint, **kwargs) or []
-
-
-def straighten_joint_chain(
-    start_joint: str,
-    end_joint: str,
-    primary_axis: int = dcc.space.AXIS_X,
-    secondary_axis: int = dcc.space.AXIS_Y,
-    orient: bool = True,
-) -> bool:
-    """Aligns intermediate joints in a straight line while preserving lengths.
-
-    Optionally aligns the primary axis of each joint in the chain along the
-    straightened line using the start joint's secondary axis as the up vector.
-    If the end joint has no child joints, its orientation is matched to its
-    parent.
-
-    Args:
-        start_joint (str): Start joint name or DAG path.
-        end_joint (str): End joint name or DAG path.
-        primary_axis (int, optional): Primary aim axis index.
-            Defaults to dcc.space.AXIS_X.
-        secondary_axis (int, optional): Secondary up axis index.
-            Defaults to dcc.space.AXIS_Y.
-        orient (bool, optional): Whether to orient joints along the line.
-            Defaults to True.
-
-    Returns:
-        bool: True if the chain was aligned, False if no valid chain was found.
-    """
-    start_path: str = cmds.ls(start_joint, long=True)[0]
-    end_path: str = cmds.ls(end_joint, long=True)[0]
-
-    chain: list[str] = _find_joint_chain(start_path, end_path)
-    if not chain:
-        chain = _find_joint_chain(end_path, start_path)
-    if not chain:
-        return False
-
-    positions: list[OpenMaya.MVector] = [
-        dcc.space.get_world_position(jnt) for jnt in chain
-    ]
-    start_pos: OpenMaya.MVector = positions[0]
-    span_vec: OpenMaya.MVector = positions[-1] - start_pos
-    if span_vec.length() < 1e-6:
-        return True
-
-    if len(chain) > 2:
-        cumulative_lengths: list[float] = [0.0]
-        for prev_pos, next_pos in pairwise(positions):
-            seg_len: float = (next_pos - prev_pos).length()
-            cumulative_lengths.append(cumulative_lengths[-1] + seg_len)
-
-        total_length: float = cumulative_lengths[-1]
-        if total_length > 1e-6:
-            target_positions: list[OpenMaya.MVector] = [
-                start_pos + (span_vec * (length / total_length))
-                for length in cumulative_lengths[1:-1]
-            ]
-            for joint, target_pos in zip(
-                chain[1:-1], target_positions, strict=True
-            ):
-                with (
-                    dcc.node.unparented_children(joint),
-                    dcc.attribute.unlocked_attributes([joint]),
-                ):
-                    dcc.space.set_world_position(joint, target_pos)
-
-    if orient:
-        start_world_rot: OpenMaya.MMatrix = dcc.space.get_world_rotation(joint)
-        up_vec: OpenMaya.MVector = dcc.space.axis_vector(
-            start_world_rot, secondary_axis
-        )
-        target_world_rot: OpenMaya.MMatrix = dcc.space.aim_matrix(
-            span_vec, up_vec, primary_axis, secondary_axis
-        )
-        for joint in chain[:-1]:
-            with (
-                dcc.node.unparented_children(joint),
-                dcc.attribute.unlocked_attributes([joint]),
-            ):
-                _apply_world_rotation_to_orient(joint, target_world_rot)
-
-        end_jnt: str = chain[-1]
-        child_joints: list[str] = (
-            cmds.listRelatives(
-                end_jnt, children=True, fullPath=True, type="joint"
-            )
-            or []
-        )
-        if not child_joints:
-            set_same_as_parent([end_jnt])
-
-    return True
-
-
-def fix_segment_scale_compensate(joints: list[str]) -> None:
-    """Disables segmentScaleCompensate and ensures parent scale connections.
-
-    Args:
-        joints (list[str]): Target joint names or DAG paths.
-    """
-    for joint in joints:
-        dcc.attribute.safe_set_attr(f"{joint}.ssc", False)
-
-        parents: list[str] = (
-            cmds.listRelatives(joint, parent=True, fullPath=True) or []
-        )
-        if not parents:
-            continue
-
-        src_plug: str = f"{parents[0]}.s"
-        dst_plug: str = f"{joint}.is"
-        if not cmds.isConnected(src_plug, dst_plug):
-            cmds.connectAttr(src_plug, dst_plug, force=True)
-
-
-def find_end_joints(nodes: list[str] | None = None) -> list[str]:
-    """Returns leaf joints under the given nodes or across the entire scene.
-
-    Args:
-        nodes (list[str] | None, optional): Target nodes or DAG paths to
-            search. If None or empty, searches all joints in the scene.
-            Defaults to None.
-
-    Returns:
-        list[str]: Full DAG paths of leaf joints.
-    """
-    target_joints: list[str] = resolve_target_joints(
-        nodes, include_hierarchy=True
-    )
-    end_joints: list[str] = []
-    for joint in target_joints:
-        children: list[str] = (
-            cmds.listRelatives(
-                joint, children=True, fullPath=True, type="joint"
-            )
-            or []
-        )
-        if not children:
-            end_joints.append(joint)
-
-    return end_joints
-
-
-def create_joints_from_selection(
-    targets: list[str],
-    each: bool = False,
-    align: bool = True,
-) -> list[str]:
-    """Creates joints at selected components or transforms.
-
-    Args:
-        targets (list[str]): Component or transform DAG paths.
-        each (bool, optional): If True, creates one joint per target item;
-            if False, creates a single joint at the centroid. Defaults to False.
-        align (bool, optional): If True, orients joints to match the target
-            component or loop frame; if False, uses world orientation.
-            Defaults to True.
-
-    Returns:
-        list[str]: Names of the newly created joints.
-    """
-    samples: list[dcc.component.ComponentSample] = (
-        dcc.component.collect_samples(targets)
-    )
-    if not samples:
-        return []
-
-    placements: list[tuple[OpenMaya.MVector, OpenMaya.MMatrix | None]] = []
-    if each:
-        for sample in samples:
-            rot_mat: OpenMaya.MMatrix | None = (
-                dcc.space.aim_matrix(sample.aim_vec, sample.up_vec)
-                if align
-                else None
-            )
-            placements.append((sample.position, rot_mat))
-    else:
-        center: OpenMaya.MVector = OpenMaya.MVector(0.0, 0.0, 0.0)
-        for sample in samples:
-            center += sample.position
-        center /= float(len(samples))
-
-        rot_mat = (
-            dcc.component.resolve_center_orientation(samples) if align else None
-        )
-        placements.append((center, rot_mat))
-
-    # Clear selection so newly created joints are not auto-parented
-    cmds.select(clear=True)
-    created: list[str] = []
-    for pos, rot_mat in placements:
-        joint: str = cmds.createNode("joint", skipSelect=True)
-        cmds.setAttr(f"{joint}.t", pos.x, pos.y, pos.z)
-        if rot_mat is not None:
-            _apply_world_rotation_to_orient(joint, rot_mat)
-        created.append(joint)
-
-    return created
-
-
-def divide_joints(
-    start_node: str,
-    end_node: str,
-    divisions: int = 2,
-    parallel: bool = False,
-    primary_axis: int = dcc.space.AXIS_X,
-    secondary_axis: int = dcc.space.AXIS_Y,
-) -> list[str]:
-    """Creates evenly spaced joints between start and end nodes.
-
-    If end_node is a direct child of a joint start_node, inserts intermediate
-    joints between them (either chained with end_node re-parented, or placed
-    in parallel under start_node). Otherwise, creates a new set of joints
-    spanning from start_node to end_node (inclusive) under the world root.
-
-    Args:
-        start_node (str): Start node name or DAG path.
-        end_node (str): End node name or DAG path.
-        divisions (int, optional): Number of equal segments (minimum 2).
-            Defaults to 2.
-        parallel (bool, optional): If True, places created joints as siblings
-            instead of chaining them. Defaults to False.
-        primary_axis (int, optional): Primary aim axis index.
-            Defaults to dcc.space.AXIS_X.
-        secondary_axis (int, optional): Secondary up axis index.
-            Defaults to dcc.space.AXIS_Y.
-
-    Returns:
-        list[str]: Full DAG paths of the newly created joints.
-    """
-    if divisions < 2:
-        return []
-
-    start_path: str = cmds.ls(start_node, long=True)[0]
-    end_path: str = cmds.ls(end_node, long=True)[0]
-    if start_path == end_path:
-        return []
-
-    start_pos: OpenMaya.MVector = dcc.space.get_world_position(start_path)
-    end_pos: OpenMaya.MVector = dcc.space.get_world_position(end_path)
-    span_vec: OpenMaya.MVector = end_pos - start_pos
-    if span_vec.length() < 1e-6:
-        return []
-
-    start_world_rot: OpenMaya.MMatrix = dcc.space.get_world_rotation(start_path)
-    start_primary: OpenMaya.MVector = dcc.space.axis_vector(
-        start_world_rot, primary_axis
-    )
-    start_secondary: OpenMaya.MVector = dcc.space.axis_vector(
-        start_world_rot, secondary_axis
-    )
-
-    if start_primary * span_vec.normal() >= 1.0 - 1e-5:
-        target_world_rot: OpenMaya.MMatrix = start_world_rot
-    else:
-        target_world_rot = dcc.space.aim_matrix(
-            span_vec, start_secondary, primary_axis, secondary_axis
-        )
-
-    is_start_joint: bool = cmds.nodeType(start_path) == "joint"
-    radius: float | None = (
-        float(cmds.getAttr(f"{start_path}.radius")) if is_start_joint else None
-    )
-
-    end_parents: list[str] = (
-        cmds.listRelatives(end_path, parent=True, fullPath=True) or []
-    )
-    is_direct_child: bool = bool(
-        is_start_joint and end_parents and end_parents[0] == start_path
-    )
-
-    end_uuid: str = cmds.ls(end_path, uuid=True)[0]
-    step_indices: range = (
-        range(1, divisions) if is_direct_child else range(divisions + 1)
-    )
-    base_parent: str | None = start_path if is_direct_child else None
-
-    cmds.select(clear=True)
-    created_uuids: list[str] = []
-    prev_parent: str | None = base_parent
-
-    for step in step_indices:
-        ratio: float = float(step) / float(divisions)
-        pos: OpenMaya.MVector = start_pos + (span_vec * ratio)
-        parent_node: str | None = base_parent if parallel else prev_parent
-
-        if parent_node is not None:
-            joint: str = cmds.createNode(
-                "joint", parent=parent_node, skipSelect=True
-            )
-        else:
-            joint = cmds.createNode("joint", skipSelect=True)
-
-        joint_long: str = cmds.ls(joint, long=True)[0]
-        dcc.space.set_world_position(joint_long, pos)
-        _apply_world_rotation_to_orient(joint_long, target_world_rot)
-        if radius is not None:
-            cmds.setAttr(f"{joint_long}.radius", radius)
-
-        created_uuids.append(cmds.ls(joint_long, uuid=True)[0])
-        if not parallel:
-            prev_parent = joint_long
-
-    if is_direct_child and not parallel and prev_parent is not None:
-        resolved_end: list[str] = cmds.ls(end_uuid, long=True) or []
-        if resolved_end:
-            with dcc.attribute.unlocked_attributes([resolved_end[0]]):
-                cmds.parent(resolved_end[0], prev_parent)
-
-    result: list[str] = []
-    for uuid in created_uuids:
-        resolved: list[str] = cmds.ls(uuid, long=True) or []
-        if resolved:
-            result.append(resolved[0])
-
-    return result
-
-
-def _build_joint_chain(
-    positions: list[OpenMaya.MVector],
-    rotations: list[OpenMaya.MMatrix],
-) -> list[str]:
-    """Creates a parented joint chain from world positions and rotations.
-
-    The leaf joint inherits its parent's orientation with zeroed jointOrient.
-
-    Args:
-        positions (list[OpenMaya.MVector]): Ordered world-space positions.
-        rotations (list[OpenMaya.MMatrix]): World-space rotation matrices for
-            non-leaf joints.
-
-    Returns:
-        list[str]: Full DAG paths of the created joint chain from root to leaf.
-    """
-    cmds.select(clear=True)
-    created_uuids: list[str] = []
-    prev_parent: str | None = None
-
-    for idx, pos in enumerate(positions):
-        if prev_parent is not None:
-            joint: str = cmds.createNode(
-                "joint", parent=prev_parent, skipSelect=True
-            )
-        else:
-            joint = cmds.createNode("joint", skipSelect=True)
-
-        joint_long: str = cmds.ls(joint, long=True)[0]
-        dcc.space.set_world_position(joint_long, pos)
-
-        if idx < len(rotations):
-            _apply_world_rotation_to_orient(joint_long, rotations[idx])
-        else:
-            cmds.setAttr(f"{joint_long}.r", 0.0, 0.0, 0.0)
-            cmds.setAttr(f"{joint_long}.ra", 0.0, 0.0, 0.0)
-            cmds.setAttr(f"{joint_long}.jo", 0.0, 0.0, 0.0)
-
-        created_uuids.append(cmds.ls(joint_long, uuid=True)[0])
-        prev_parent = joint_long
-
-    result: list[str] = []
-    for uuid in created_uuids:
-        resolved: list[str] = cmds.ls(uuid, long=True) or []
-        if resolved:
-            result.append(resolved[0])
-
-    return result
-
-
-def create_joints_from_curve(
-    curve: str,
-    divisions: int = 4,
-    primary_axis: int = dcc.space.AXIS_X,
-    secondary_axis: int = dcc.space.AXIS_Y,
-) -> list[str]:
-    """Creates an evenly spaced joint chain along a NURBS curve.
-
-    Uses world-space arc-length sampling and parallel transport so joints
-    maintain uniform spacing and twist-free orientation even across S-curves.
-    The leaf joint inherits its parent's orientation.
-
-    Args:
-        curve (str): NURBS curve transform or shape DAG path.
-        divisions (int, optional): Number of equal segments along the curve
-            (minimum 1). Defaults to 4.
-        primary_axis (int, optional): Primary aim axis index.
-            Defaults to dcc.space.AXIS_X.
-        secondary_axis (int, optional): Secondary up axis index.
-            Defaults to dcc.space.AXIS_Y.
-
-    Returns:
-        list[str]: Full DAG paths of the created joint chain from root to leaf.
-    """
-    if divisions < 1:
-        return []
-
-    dag_path: OpenMaya.MDagPath = dcc.node.to_dag_path(curve)
-    if dag_path.node().hasFn(OpenMaya.MFn.kTransform):
-        try:
-            dag_path.extendToShape()
-        except RuntimeError:
-            return []
-
-    if not dag_path.node().hasFn(OpenMaya.MFn.kNurbsCurve):
-        return []
-
-    curve_fn: OpenMaya.MFnNurbsCurve = OpenMaya.MFnNurbsCurve(dag_path)
-    u_min, u_max = curve_fn.knotDomain
-    positions, params = dcc.space.sample_arc_length(
-        lambda u: OpenMaya.MVector(
-            curve_fn.getPointAtParam(u, OpenMaya.MSpace.kWorld)
-        ),
-        u_min,
-        u_max,
-        divisions,
-    )
-    if len(positions) < 2:
-        return []
-
-    rotations: list[OpenMaya.MMatrix] = []
-    prev_aim: OpenMaya.MVector | None = None
-    prev_up: OpenMaya.MVector | None = None
-
-    for prev_pos, next_pos in pairwise(positions):
-        seg_vec: OpenMaya.MVector = next_pos - prev_pos
-        if seg_vec.length() < 1e-6:
-            rotations.append(rotations[-1] if rotations else OpenMaya.MMatrix())
-            continue
-
-        curr_aim: OpenMaya.MVector = seg_vec.normal()
-        if prev_aim is None or prev_up is None:
-            curr_up: OpenMaya.MVector = dcc.curve.initial_up_vector(
-                curve_fn, params, curr_aim
-            )
-        else:
-            curr_up = dcc.space.transport_up_vector(prev_aim, prev_up, curr_aim)
-
-        rot_mat: OpenMaya.MMatrix = dcc.space.aim_matrix(
-            curr_aim, curr_up, primary_axis, secondary_axis
-        )
-        rotations.append(rot_mat)
-        prev_aim = curr_aim
-        prev_up = dcc.space.axis_vector(rot_mat, secondary_axis)
-
-    return _build_joint_chain(positions, rotations)
-
-
-def create_joints_from_isoparm(
-    isoparm: str,
-    divisions: int = 4,
-    primary_axis: int = dcc.space.AXIS_X,
-    secondary_axis: int = dcc.space.AXIS_Y,
-) -> list[str]:
-    """Creates an evenly spaced joint chain along a NURBS surface isoparm.
-
-    Uses world-space arc-length sampling and aligns each joint's secondary axis
-    to the surface normal, falling back to parallel transport where normals
-    are degenerate or collinear.
-
-    Args:
-        isoparm (str): NURBS surface isoparm component path
-            (e.g., "nurbsPlane1.u[0.5]").
-        divisions (int, optional): Number of equal segments along the isoparm
-            (minimum 1). Defaults to 4.
-        primary_axis (int, optional): Primary aim axis index.
-            Defaults to dcc.space.AXIS_X.
-        secondary_axis (int, optional): Secondary up axis index.
-            Defaults to dcc.space.AXIS_Y.
-
-    Returns:
-        list[str]: Full DAG paths of the created joint chain from root to leaf.
-    """
-    if divisions < 1:
-        return []
-
-    parsed = dcc.surface.parse_isoparm(isoparm)
-    if parsed is None:
-        return []
-
-    dag_path, is_u_fixed, fixed_param, range_start, range_end = parsed
-    surface_fn: OpenMaya.MFnNurbsSurface = OpenMaya.MFnNurbsSurface(dag_path)
-    inv_world: OpenMaya.MMatrix = dag_path.inclusiveMatrixInverse()
-
-    def _eval_point(t: float) -> OpenMaya.MVector:
-        u, v = (fixed_param, t) if is_u_fixed else (t, fixed_param)
-        return OpenMaya.MVector(
-            surface_fn.getPointAtParam(u, v, OpenMaya.MSpace.kWorld)
-        )
-
-    positions, params = dcc.space.sample_arc_length(
-        _eval_point, range_start, range_end, divisions
-    )
-    if len(positions) < 2:
-        return []
-
-    rotations: list[OpenMaya.MMatrix] = []
-    prev_aim: OpenMaya.MVector | None = None
-    prev_up: OpenMaya.MVector | None = None
-
-    for idx, (prev_pos, next_pos) in enumerate(pairwise(positions)):
-        seg_vec: OpenMaya.MVector = next_pos - prev_pos
-        if seg_vec.length() < 1e-6:
-            rotations.append(rotations[-1] if rotations else OpenMaya.MMatrix())
-            continue
-
-        curr_aim: OpenMaya.MVector = seg_vec.normal()
-        mid_t: float = (params[idx] + params[idx + 1]) * 0.5
-        u, v = (fixed_param, mid_t) if is_u_fixed else (mid_t, fixed_param)
-        _, surf_normal, _ = dcc.surface.frame_at_param(
-            surface_fn, inv_world, u, v
-        )
-
-        if (curr_aim ^ surf_normal).length() >= 1e-3:
-            curr_up: OpenMaya.MVector = surf_normal
-        elif prev_aim is not None and prev_up is not None:
-            curr_up = dcc.space.transport_up_vector(prev_aim, prev_up, curr_aim)
-        else:
-            world_y: OpenMaya.MVector = OpenMaya.MVector(0.0, 1.0, 0.0)
-            curr_up = (
-                world_y
-                if (curr_aim ^ world_y).length() >= 1e-3
-                else OpenMaya.MVector(1.0, 0.0, 0.0)
-            )
-
-        rot_mat: OpenMaya.MMatrix = dcc.space.aim_matrix(
-            curr_aim, curr_up, primary_axis, secondary_axis
-        )
-        rotations.append(rot_mat)
-        prev_aim = curr_aim
-        prev_up = dcc.space.axis_vector(rot_mat, secondary_axis)
-
-    return _build_joint_chain(positions, rotations)
-
-
-def _unify_joint_hierarchy(
-    joint_uuid: str,
-    prev_aim: OpenMaya.MVector | None,
-    prev_up: OpenMaya.MVector | None,
-    primary_axis: int,
-    secondary_axis: int,
-) -> None:
-    """Recursively aligns primary and secondary axes down a joint hierarchy.
-
-    Args:
-        joint_uuid (str): UUID of the current joint node.
-        prev_aim (OpenMaya.MVector | None): Parent's unit primary axis vector,
-            or None for the chain root.
-        prev_up (OpenMaya.MVector | None): Parent's unit secondary axis vector,
-            or None for the chain root.
-        primary_axis (int): Primary aim axis index.
-        secondary_axis (int): Secondary up axis index.
-    """
-    resolved: list[str] = cmds.ls(joint_uuid, long=True) or []
-    if not resolved:
-        return
-
-    joint: str = resolved[0]
-    child_joints: list[str] = (
-        cmds.listRelatives(joint, children=True, fullPath=True, type="joint")
-        or []
-    )
-    if not child_joints:
-        if prev_aim is not None:
-            set_same_as_parent([joint])
-        return
-
-    child_uuids: list[str] = [
-        cmds.ls(child, uuid=True)[0] for child in child_joints
-    ]
-
-    curr_world_rot: OpenMaya.MMatrix = dcc.space.get_world_rotation(joint)
-    aim_vec: OpenMaya.MVector = dcc.space.get_world_position(
-        child_joints[0]
-    ) - dcc.space.get_world_position(joint)
-
-    if aim_vec.length() >= 1e-6:
-        curr_aim: OpenMaya.MVector = aim_vec.normal()
-        if prev_aim is None or prev_up is None:
-            curr_up: OpenMaya.MVector = dcc.space.axis_vector(
-                curr_world_rot, secondary_axis
-            )
-        else:
-            curr_up = dcc.space.transport_up_vector(prev_aim, prev_up, curr_aim)
-
-        target_world_rot: OpenMaya.MMatrix = dcc.space.aim_matrix(
-            curr_aim, curr_up, primary_axis, secondary_axis
-        )
-        with (
-            dcc.node.unparented_children(joint),
-            dcc.attribute.unlocked_attributes([joint]),
-        ):
-            _apply_world_rotation_to_orient(joint, target_world_rot)
-
-        next_aim: OpenMaya.MVector = dcc.space.axis_vector(
-            target_world_rot, primary_axis
-        )
-        next_up: OpenMaya.MVector = dcc.space.axis_vector(
-            target_world_rot, secondary_axis
-        )
-    else:
-        next_aim = (
-            prev_aim
-            if prev_aim is not None
-            else dcc.space.axis_vector(curr_world_rot, primary_axis)
-        )
-        next_up = (
-            prev_up
-            if prev_up is not None
-            else dcc.space.axis_vector(curr_world_rot, secondary_axis)
-        )
-
-    for child_uuid in child_uuids:
-        _unify_joint_hierarchy(
-            child_uuid,
-            next_aim,
-            next_up,
-            primary_axis,
-            secondary_axis,
-        )
-
-
-def unify_joint_chain_orient(
-    joints: list[str],
-    primary_axis: int = dcc.space.AXIS_X,
-    secondary_axis: int = dcc.space.AXIS_Y,
-) -> None:
-    """Unifies primary and secondary axis orientations down joint chains.
-
-    Starts from each selected root joint's current secondary axis, aims each
-    joint toward its first child joint, and propagates the secondary axis
-    recursively via parallel transport. Leaf joints are aligned to their
-    parent.
-
-    Args:
-        joints (list[str]): Root joint names or DAG paths.
-        primary_axis (int, optional): Primary aim axis index.
-            Defaults to dcc.space.AXIS_X.
-        secondary_axis (int, optional): Secondary up axis index.
-            Defaults to dcc.space.AXIS_Y.
-    """
-    roots: list[str] = dcc.node.filter_root_nodes(joints)
-    root_uuids: list[str] = [
-        cmds.ls(root, uuid=True)[0] for root in roots if cmds.objExists(root)
-    ]
-    for root_uuid in root_uuids:
-        _unify_joint_hierarchy(
-            root_uuid,
-            None,
-            None,
-            primary_axis,
-            secondary_axis,
-        )
-
-
-def set_joint_radius(joints: list[str], radius: float) -> None:
-    """Sets the display radius attribute on the given joints.
-
-    Args:
-        joints (list[str]): Target joint names or DAG paths.
-        radius (float): Display radius value to assign.
-    """
-    for joint in joints:
-        dcc.attribute.safe_set_attr(f"{joint}.radius", radius)
-
-
-def _resolve_chain_from_selection(joints: list[str]) -> list[str]:
-    """Resolves a single ordered joint chain from two or more selected joints.
-
-    Args:
-        joints (list[str]): Selected joint names or DAG paths.
-
-    Returns:
-        list[str]: Ordered full DAG paths from start joint to end joint, or an
-            empty list if the selection does not belong to a single chain.
-    """
-    unique_paths: list[str] = list(
-        dict.fromkeys(cmds.ls(*joints, long=True) or [])
-    )
-    if len(unique_paths) < 2:
-        return []
-
-    if len(unique_paths) == 2:
-        chain: list[str] = _find_joint_chain(unique_paths[0], unique_paths[1])
-        if not chain:
-            chain = _find_joint_chain(unique_paths[1], unique_paths[0])
-        return chain
-
-    sorted_paths: list[str] = sorted(
-        unique_paths, key=lambda path: path.count("|")
-    )
-    chain = _find_joint_chain(sorted_paths[0], sorted_paths[-1])
-    if not chain:
-        return []
-
-    chain_set: set[str] = set(chain)
-    if not all(path in chain_set for path in unique_paths):
-        return []
-
-    return chain
-
-
-def planarize_joint_chain(
-    joints: list[str],
-    primary_axis: int = dcc.space.AXIS_X,
-    hinge_axis: int = dcc.space.AXIS_Y,
-    orient: bool = True,
-) -> bool:
-    """Projects intermediate joints onto a plane defined by the start joint.
-
-    Builds a plane containing the start and end joints whose normal aligns as
-    closely as possible to the start joint's hinge axis (dcc.space.AXIS_Y for XZ plane,
-    dcc.space.AXIS_Z for XY plane). Intermediate joints are moved by the shortest
-    distance onto this plane, and all joints in the chain are optionally
-    oriented with their primary axis aimed at their child and their hinge axis
-    aligned to the plane normal.
-
-    Args:
-        joints (list[str]): Start and end joints, or three or more joints
-            belonging to a single hierarchy.
-        primary_axis (int, optional): Primary aim axis index.
-            Defaults to dcc.space.AXIS_X.
-        hinge_axis (int, optional): Axis index used as the plane normal and
-            hinge rotation axis. Defaults to dcc.space.AXIS_Y.
-        orient (bool, optional): Whether to orient joints along the plane.
-            Defaults to True.
-
-    Returns:
-        bool: True if the chain was planarized, False if no valid chain of at
-            least three joints could be resolved.
-
-    Raises:
-        ValueError: If primary_axis and hinge_axis are identical.
-    """
-    if primary_axis == hinge_axis:
-        raise ValueError("primary_axis and hinge_axis must be different.")
-
-    chain: list[str] = _resolve_chain_from_selection(joints)
-    if len(chain) < 3:
-        return False
-
-    positions: list[OpenMaya.MVector] = [
-        dcc.space.get_world_position(jnt) for jnt in chain
-    ]
-    start_world_rot: OpenMaya.MMatrix = dcc.space.get_world_rotation(chain[0])
-    other_axis: int = 3 - primary_axis - hinge_axis
-    start_hinge: OpenMaya.MVector = dcc.space.axis_vector(
-        start_world_rot, hinge_axis
-    )
-    start_other: OpenMaya.MVector = dcc.space.axis_vector(
-        start_world_rot, other_axis
-    )
-
-    origin: OpenMaya.MVector = positions[0]
-    span_vec: OpenMaya.MVector = positions[-1] - origin
-    plane_normal: OpenMaya.MVector = dcc.space.plane_normal_from_axis(
-        span_vec, start_hinge, start_other
-    )
-
-    projected_positions: list[OpenMaya.MVector] = [positions[0]]
-    for pos in positions[1:-1]:
-        offset: float = float((pos - origin) * plane_normal)  # type: ignore
-        projected_positions.append(pos - (plane_normal * offset))
-    projected_positions.append(positions[-1])
-
-    chain_uuids: list[str] = [cmds.ls(jnt, uuid=True)[0] for jnt in chain]
-
-    for jnt_uuid, target_pos in zip(
-        chain_uuids[1:-1], projected_positions[1:-1], strict=True
-    ):
-        resolved: list[str] = cmds.ls(jnt_uuid, long=True) or []
-        if not resolved:
-            continue
-        joint: str = resolved[0]
-        with (
-            dcc.node.unparented_children(joint),
-            dcc.attribute.unlocked_attributes([joint]),
-        ):
-            dcc.space.set_world_position(joint, target_pos)
-
-    if orient:
-        for idx, jnt_uuid in enumerate(chain_uuids[:-1]):
-            resolved = cmds.ls(jnt_uuid, long=True) or []
-            if not resolved:
-                continue
-            joint = resolved[0]
-            seg_vec: OpenMaya.MVector = (
-                projected_positions[idx + 1] - projected_positions[idx]
-            )
-            if seg_vec.length() < 1e-6:
-                continue
-
-            target_world_rot: OpenMaya.MMatrix = dcc.space.aim_matrix(
-                seg_vec,
-                plane_normal,
-                primary_axis=primary_axis,
-                secondary_axis=hinge_axis,
-            )
-            with (
-                dcc.node.unparented_children(joint),
-                dcc.attribute.unlocked_attributes([joint]),
-            ):
-                _apply_world_rotation_to_orient(joint, target_world_rot)
-
-        end_resolved: list[str] = cmds.ls(chain_uuids[-1], long=True) or []
-        if end_resolved:
-            end_jnt: str = end_resolved[0]
-            child_joints: list[str] = (
-                cmds.listRelatives(
-                    end_jnt, children=True, fullPath=True, type="joint"
-                )
-                or []
-            )
-            if not child_joints:
-                set_same_as_parent([end_jnt])
-
-    return True
-
-
-def set_segment_scale_compensate(
-    joints: list[str],
-    enabled: bool = False,
-) -> None:
-    """Sets segmentScaleCompensate and ensures parent scale connections.
-
-    Args:
-        joints (list[str]): Target joint names or DAG paths.
-        enabled (bool, optional): True to enable segmentScaleCompensate, False
-            to disable it. Defaults to False.
-    """
-    for joint in joints:
-        dcc.attribute.safe_set_attr(f"{joint}.ssc", enabled)
-
-        parents: list[str] = (
-            cmds.listRelatives(joint, parent=True, fullPath=True) or []
-        )
-        if not parents:
-            continue
-
-        src_plug: str = f"{parents[0]}.s"
-        dst_plug: str = f"{joint}.is"
-        if cmds.objExists(src_plug) and not cmds.isConnected(
-            src_plug, dst_plug
-        ):
-            cmds.connectAttr(src_plug, dst_plug, force=True)
-
-
-def set_joint_draw_style(joints: list[str], draw_style: int) -> None:
-    """Sets the drawStyle attribute on the given joints.
-
-    Args:
-        joints (list[str]): Target joint names or DAG paths.
-        draw_style (int): Draw style enum index (0: Bone,
-            1: Multi-child as Box, 2: None, 3: Joint).
-
-    Raises:
-        ValueError: If draw_style is not a valid drawStyle enum index.
-    """
-    if not 0 <= draw_style < len(DRAW_STYLES):
-        raise ValueError(f"Invalid drawStyle index: {draw_style}")
-
-    for joint in joints:
-        dcc.attribute.safe_set_attr(f"{joint}.drawStyle", draw_style)
-
-
-def get_local_joint_orient(joint: str) -> tuple[float, float, float]:
-    """Returns the local jointOrient Euler angles of a joint.
-
-    Args:
-        joint (str): Target joint name or DAG path.
-
-    Returns:
-        tuple[float, float, float]: Local (X, Y, Z) jointOrient values.
-    """
-    raw_orient: tuple[float, float, float] = cmds.getAttr(
-        f"{joint}.jointOrient"
-    )[0]
-    return (
-        float(raw_orient[0]),
-        float(raw_orient[1]),
-        float(raw_orient[2]),
-    )
-
-
-def _ordered_joint_uuids(joints: list[str]) -> list[str]:
-    """Returns unique joint UUIDs ordered from shallowest to deepest.
-
-    Args:
-        joints (list[str]): Target joint names or DAG paths.
-
-    Returns:
-        list[str]: Unique joint UUIDs sorted in parent-before-child order.
-    """
-    if not joints:
-        return []
-
-    full_paths: list[str] = list(
-        dict.fromkeys(cmds.ls(*joints, type="joint", long=True) or [])
-    )
-    full_paths.sort(key=lambda path: path.count("|"))
-    return [cmds.ls(path, uuid=True)[0] for path in full_paths]
-
-
-def set_joint_orient_world(
-    joints: list[str],
-    world_rotation: OpenMaya.MMatrix,
-) -> None:
-    """Applies a world-space rotation matrix into each joint's jointOrient.
-
-    Processes joints from parent to child while preserving child world
-    transforms.
-
-    Args:
-        joints (list[str]): Target joint names or DAG paths.
-        world_rotation (OpenMaya.MMatrix): Desired world-space rotation matrix.
-    """
-    for jnt_uuid in _ordered_joint_uuids(joints):
-        resolved: list[str] = cmds.ls(jnt_uuid, long=True) or []
-        if not resolved:
-            continue
-        joint: str = resolved[0]
-        with (
-            dcc.node.unparented_children(joint),
-            dcc.attribute.unlocked_attributes([joint]),
-        ):
-            _apply_world_rotation_to_orient(joint, world_rotation)
-
-
-def set_joint_orient_local(
-    joints: list[str],
-    orient: tuple[float, float, float],
-) -> None:
-    """Applies local jointOrient Euler angles to each target joint.
-
-    Resets rotate and rotateAxis to zero and processes joints from parent to
-    child while preserving child world transforms.
-
-    Args:
-        joints (list[str]): Target joint names or DAG paths.
-        orient (tuple[float, float, float]): Local (X, Y, Z) jointOrient
-            values.
-    """
-    for jnt_uuid in _ordered_joint_uuids(joints):
-        resolved: list[str] = cmds.ls(jnt_uuid, long=True) or []
-        if not resolved:
-            continue
-        joint: str = resolved[0]
-        with (
-            dcc.node.unparented_children(joint),
-            dcc.attribute.unlocked_attributes([joint]),
-        ):
-            cmds.setAttr(f"{joint}.r", 0.0, 0.0, 0.0)
-            cmds.setAttr(f"{joint}.ra", 0.0, 0.0, 0.0)
-            cmds.setAttr(f"{joint}.jo", orient[0], orient[1], orient[2])
-
-
-def copy_joint_orient(
-    source: str,
-    targets: list[str],
-    world_space: bool = True,
-) -> None:
-    """Copies orientation from a source node to target joints.
-
-    Args:
-        source (str): Source joint or transform name or DAG path.
-        targets (list[str]): Destination joint names or DAG paths.
-        world_space (bool, optional): If True, matches world-space orientation;
-            if False, copies local jointOrient values. Defaults to True.
-
-    Raises:
-        ValueError: If world_space is False and source is not a joint.
-    """
-    if world_space:
-        set_joint_orient_world(targets, dcc.space.get_world_rotation(source))
-        return
-
-    if cmds.nodeType(source) != "joint":
-        raise ValueError(
-            f"Source node must be a joint for local space copy: {source}"
-        )
-    set_joint_orient_local(targets, get_local_joint_orient(source))
+        _logger.info("Done.")
 
 
 def main(unique_id: str = "") -> None:
