@@ -32,7 +32,7 @@ from amaterasu.base import dcc, framework, utils, widgets
 from amaterasu.base.qt import QtCore, QtGui, QtWidgets
 
 __product__: str = "Create Controller"
-__version__: str = "2.00"
+__version__: str = "1.20"
 _logger: utils.Logger = utils.get_logger(__product__)
 
 SYSTEM_PRESET_DIR: pathlib.Path = env.RESOURCE_PATH / "controller"
@@ -73,6 +73,15 @@ ORIENTATION_MODES: tuple[str, ...] = ("World", "Target")
 
 MIRROR_PLANES: tuple[str, ...] = ("XY", "YZ", "XZ")
 
+UTILITY_ICON_SIZE: QtCore.QSize = QtCore.QSize(24, 24)
+QUICK_SCALE_FACTOR: float = 1.1
+
+ICON_SCALE_DOWN: str = "a_scale_down.png"
+ICON_SCALE_UP: str = "a_scale_up.png"
+ICON_ROTATE_X: str = "a_rotate_x.png"
+ICON_ROTATE_Y: str = "a_rotate_y.png"
+ICON_ROTATE_Z: str = "a_rotate_z.png"
+
 
 class Settings(framework.ToolSettings):
     """Settings for the Create Controller tool.
@@ -96,8 +105,6 @@ class Settings(framework.ToolSettings):
             controller curve CVs.
         offset_count (framework.Variant[int]): Number of nested offset null
             transforms created above each controller.
-        edit_scale (framework.Variant[float]): Uniform scale factor for editing
-            existing controller CVs.
         line_width (framework.Variant[float]): Viewport line width to apply to
             controller curves.
         line_color (framework.Variant[list[float]]): RGB wireframe override
@@ -120,7 +127,6 @@ class Settings(framework.ToolSettings):
     orientation: framework.Variant[int] = framework.Variant(ORIENTATION_TARGET)
     radius: framework.Variant[float] = framework.Variant(1.0)
     offset_count: framework.Variant[int] = framework.Variant(0)
-    edit_scale: framework.Variant[float] = framework.Variant(1.1)
     line_width: framework.Variant[float] = framework.Variant(2.0)
     line_color: framework.Variant[list[float]] = framework.Variant(
         [0.0, 0.275, 0.098]
@@ -221,7 +227,7 @@ class ShapeListWidget(QtWidgets.QWidget):
             "QListView::item:selected { background-color: #5285a6; }"
         )
         self.__view.setModel(self.__model)
-        layout.addWidget(self.__view)
+        layout.addWidget(self.__view, True)
 
     def _on_favorite_filter_toggled(self, checked: bool) -> None:
         """Updates the favorite filter icon and reapplies list filtering.
@@ -507,7 +513,7 @@ class CreateControllerWidget(QtWidgets.QWidget):
         main_layout.setContentsMargins(0, 0, 0, 0)
 
         self.__shape_list: ShapeListWidget = ShapeListWidget(self)
-        main_layout.addWidget(self.__shape_list)
+        main_layout.addWidget(self.__shape_list, True)
 
         main_layout.addWidget(widgets.HorizontalLine(self))
 
@@ -640,106 +646,6 @@ class CreateControllerWidget(QtWidgets.QWidget):
             value (int): The offset null count to set.
         """
         self.__offset_count.setValue(value)
-
-
-class TransformShapeWidget(QtWidgets.QWidget):
-    """Widget for scaling and rotating controller curve CVs in local space.
-
-    Attributes:
-        scale_requested (QtCore.Signal): Emitted with True to scale up or
-            False to scale down when a scale button is clicked.
-        rotate_requested (QtCore.Signal): Emitted with (rx, ry, rz) degrees
-            when a 90-degree rotation button is clicked.
-    """
-
-    scale_requested: QtCore.Signal = QtCore.Signal(bool)
-    rotate_requested: QtCore.Signal = QtCore.Signal(float, float, float)
-
-    def __init__(
-        self,
-        parent: QtWidgets.QWidget | None = None,
-        flag: QtCore.Qt.WindowType = QtCore.Qt.WindowType.Widget,
-    ) -> None:
-        """Initializes the transform shape widget.
-
-        Args:
-            parent (QtWidgets.QWidget | None, optional): The parent widget.
-                Defaults to None.
-            flag (QtCore.Qt.WindowType, optional): The Qt window flags.
-                Defaults to Widget.
-        """
-        super().__init__(parent, flag)
-
-        main_layout: QtWidgets.QVBoxLayout = QtWidgets.QVBoxLayout(self)
-        main_layout.setContentsMargins(0, 0, 0, 0)
-
-        form_layout: widgets.FormLayout = widgets.FormLayout(self)
-        form_layout.setContentsMargins(0, 0, 0, 0)
-        main_layout.addLayout(form_layout)
-
-        scale_layout: QtWidgets.QHBoxLayout = QtWidgets.QHBoxLayout()
-        scale_layout.setContentsMargins(0, 0, 0, 0)
-
-        self.__scale: QtWidgets.QDoubleSpinBox = QtWidgets.QDoubleSpinBox(self)
-        self.__scale.setRange(1.01, 100.0)
-        self.__scale.setSingleStep(0.1)
-        self.__scale.setDecimals(2)
-        self.__scale.setMinimumWidth(70)
-        scale_layout.addWidget(self.__scale)
-
-        scale_down_button: QtWidgets.QPushButton = QtWidgets.QPushButton(
-            "-", self
-        )
-        scale_down_button.setToolTip("Scale Down CVs (1 / factor)")
-        scale_down_button.clicked.connect(self._emit_scale_down)
-        scale_layout.addWidget(scale_down_button)
-
-        scale_up_button: QtWidgets.QPushButton = QtWidgets.QPushButton(
-            "+", self
-        )
-        scale_up_button.setToolTip("Scale Up CVs (x factor)")
-        scale_up_button.clicked.connect(self._emit_scale_up)
-        scale_layout.addWidget(scale_up_button)
-
-        form_layout.addRow(widgets.FormLabel("Scale"), scale_layout)
-
-        rotate_layout: QtWidgets.QHBoxLayout = QtWidgets.QHBoxLayout()
-        rotate_layout.setContentsMargins(0, 0, 0, 0)
-
-        for label, angles in (
-            ("X +90°", (90.0, 0.0, 0.0)),
-            ("Y +90°", (0.0, 90.0, 0.0)),
-            ("Z +90°", (0.0, 0.0, 90.0)),
-        ):
-            button: QtWidgets.QPushButton = QtWidgets.QPushButton(label, self)
-            button.clicked.connect(partial(self.rotate_requested.emit, *angles))
-            rotate_layout.addWidget(button)
-
-        form_layout.addRow(widgets.FormLabel("Rotate"), rotate_layout)
-
-    def _emit_scale_down(self) -> None:
-        """Emits a scale-down request."""
-        self.scale_requested.emit(False)
-
-    def _emit_scale_up(self) -> None:
-        """Emits a scale-up request."""
-        self.scale_requested.emit(True)
-
-    def scale_factor(self) -> float:
-        """Returns the configured uniform CV scale factor.
-
-        Returns:
-            float: The scale multiplier value.
-        """
-        return self.__scale.value()
-
-    def set_scale_factor(self, value: float) -> None:
-        """Sets the uniform CV scale factor.
-
-        Args:
-            value (float): The scale multiplier value to set.
-        """
-        self.__scale.setValue(value)
 
 
 class LineWidthWidget(QtWidgets.QWidget):
@@ -977,6 +883,128 @@ class MirrorControllerWidget(QtWidgets.QWidget):
         self.__replace.setText(value)
 
 
+class UtilitiesWidget(QtWidgets.QWidget):
+    """Widget providing quick-access controller CV transform utility buttons."""
+
+    def __init__(
+        self,
+        parent: QtWidgets.QWidget | None = None,
+        flag: QtCore.Qt.WindowType = QtCore.Qt.WindowType.Widget,
+    ) -> None:
+        """Initializes the utilities widget.
+
+        Args:
+            parent (QtWidgets.QWidget | None, optional): The parent widget.
+                Defaults to None.
+            flag (QtCore.Qt.WindowType, optional): The Qt window flags.
+                Defaults to Widget.
+        """
+        super().__init__(parent, flag)
+
+        layout: QtWidgets.QVBoxLayout = QtWidgets.QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+
+        row_1: QtWidgets.QHBoxLayout = QtWidgets.QHBoxLayout()
+        layout.addLayout(row_1)
+        self._add_icon_button(
+            row_1,
+            ICON_SCALE_UP,
+            f"Scale Up CVs (x {QUICK_SCALE_FACTOR})",
+            partial(self.scale_cvs, QUICK_SCALE_FACTOR),
+        )
+        self._add_icon_button(
+            row_1,
+            ICON_SCALE_DOWN,
+            f"Scale Down CVs (1 / {QUICK_SCALE_FACTOR})",
+            partial(self.scale_cvs, 1.0 / QUICK_SCALE_FACTOR),
+        )
+        self._add_icon_button(
+            row_1,
+            ICON_ROTATE_X,
+            "Rotate CVs X +90 Degrees",
+            partial(self.rotate_cvs, 90.0, 0.0, 0.0),
+        )
+        self._add_icon_button(
+            row_1,
+            ICON_ROTATE_Y,
+            "Rotate CVs Y +90 Degrees",
+            partial(self.rotate_cvs, 0.0, 90.0, 0.0),
+        )
+        self._add_icon_button(
+            row_1,
+            ICON_ROTATE_Z,
+            "Rotate CVs Z +90 Degrees",
+            partial(self.rotate_cvs, 0.0, 0.0, 90.0),
+        )
+        row_1.addStretch(True)
+
+    def _add_icon_button(
+        self,
+        layout: QtWidgets.QHBoxLayout,
+        icon_name: str,
+        tooltip: str,
+        clicked_slot: object,
+    ) -> widgets.IconButton:
+        """Creates and appends an icon button to the specified layout.
+
+        Args:
+            layout (QtWidgets.QHBoxLayout): The target layout.
+            icon_name (str): The icon filename to apply.
+            tooltip (str): The tooltip text for the button.
+            clicked_slot (object): The slot connected to left-click.
+
+        Returns:
+            widgets.IconButton: The created icon button widget.
+        """
+        button: widgets.IconButton = widgets.IconButton(self)
+        button.set_icon(icon_name)
+        button.setIconSize(UTILITY_ICON_SIZE)
+        button.setToolTip(tooltip)
+        button.clicked.connect(clicked_slot)
+        layout.addWidget(button)
+        return button
+
+    @dcc.undo
+    def scale_cvs(self, factor: float) -> None:
+        """Scales curve CVs of selected transforms around their local pivot.
+
+        Args:
+            factor (float): Uniform scale multiplier applied to curve CVs.
+        """
+        selection: list[str] = cmds.ls(
+            selection=True, type="transform", long=True
+        )
+        if not selection:
+            _logger.error("Select at least one controller to scale.")
+            return
+
+        for node in selection:
+            _scale_curve_cvs(node, factor)
+
+        # _logger.info("Done.")
+
+    @dcc.undo
+    def rotate_cvs(self, rx: float, ry: float, rz: float) -> None:
+        """Rotates curve CVs of selected transforms around their local pivot.
+
+        Args:
+            rx (float): Rotation angle around local X in degrees.
+            ry (float): Rotation angle around local Y in degrees.
+            rz (float): Rotation angle around local Z in degrees.
+        """
+        selection: list[str] = cmds.ls(
+            selection=True, type="transform", long=True
+        )
+        if not selection:
+            _logger.error("Select at least one controller to rotate.")
+            return
+
+        for node in selection:
+            _rotate_curve_cvs(node, rx, ry, rz)
+
+        # _logger.info("Done.")
+
+
 class MainWindow(framework.ToolWindow[Settings]):
     """Main window for the Create Controller tool."""
 
@@ -1001,21 +1029,25 @@ class MainWindow(framework.ToolWindow[Settings]):
         self.resize(360, 360)
 
         self.__favorites: list[str]
+        self.__utilities: UtilitiesWidget
         self.__tab_widget: QtWidgets.QTabWidget
         self.__create_widget: CreateControllerWidget
-        self.__transform_shape: TransformShapeWidget
         self.__line_width: LineWidthWidget
         self.__wireframe_color: WireframeColorWidget
         self.__mirror_widget: MirrorControllerWidget
 
     def _create_tab_page(
-        self, *tab_widgets: QtWidgets.QWidget
+        self,
+        *tab_widgets: QtWidgets.QWidget,
+        stretch: bool = True,
     ) -> QtWidgets.QWidget:
         """Creates a tab page containing widgets separated by horizontal lines.
 
         Args:
             *tab_widgets (QtWidgets.QWidget): Child widgets to stack
                 vertically.
+            stretch (bool, optional): True to append a bottom spacer so child
+                widgets stay top-aligned. Defaults to True.
 
         Returns:
             QtWidgets.QWidget: The constructed tab page widget.
@@ -1029,7 +1061,9 @@ class MainWindow(framework.ToolWindow[Settings]):
                 page_layout.addWidget(widgets.HorizontalLine(page))
             page_layout.addWidget(widget)
 
-        page_layout.addStretch(True)
+        if stretch:
+            page_layout.addStretch(True)
+
         return page
 
     def _set_favorites(self, value: list[str]) -> None:
@@ -1060,8 +1094,11 @@ class MainWindow(framework.ToolWindow[Settings]):
         layout: QtWidgets.QVBoxLayout = QtWidgets.QVBoxLayout(parent)
         layout.setContentsMargins(0, 0, 0, 0)
 
+        self.__utilities = UtilitiesWidget(parent)
+        layout.addWidget(self.__utilities)
+
         self.__tab_widget = QtWidgets.QTabWidget(parent)
-        layout.addWidget(self.__tab_widget)
+        layout.addWidget(self.__tab_widget, True)
 
         self.__create_widget = CreateControllerWidget(parent)
         self.__create_widget.create_requested.connect(self.apply_create)
@@ -1079,10 +1116,6 @@ class MainWindow(framework.ToolWindow[Settings]):
         shape_list.delete_preset_requested.connect(self.apply_delete_preset)
         shape_list.reload_presets(self.__favorites)
 
-        self.__transform_shape = TransformShapeWidget(parent)
-        self.__transform_shape.scale_requested.connect(self.apply_scale_cvs)
-        self.__transform_shape.rotate_requested.connect(self.apply_rotate_cvs)
-
         self.__line_width = LineWidthWidget(parent)
         self.__line_width.apply_requested.connect(self.apply_line_width)
 
@@ -1094,12 +1127,11 @@ class MainWindow(framework.ToolWindow[Settings]):
         self.__mirror_widget.apply_requested.connect(self.apply_mirror)
 
         self.__tab_widget.addTab(
-            self._create_tab_page(self.__create_widget),
+            self._create_tab_page(self.__create_widget, stretch=False),
             "Create",
         )
         self.__tab_widget.addTab(
             self._create_tab_page(
-                self.__transform_shape,
                 self.__line_width,
                 self.__wireframe_color,
             ),
@@ -1152,10 +1184,6 @@ class MainWindow(framework.ToolWindow[Settings]):
         settings.offset_count.bind(
             setter=self.__create_widget.set_offset_count,
             getter=self.__create_widget.offset_count,
-        )
-        settings.edit_scale.bind(
-            setter=self.__transform_shape.set_scale_factor,
-            getter=self.__transform_shape.scale_factor,
         )
         settings.line_width.bind(
             setter=self.__line_width.set_line_width,
@@ -1466,54 +1494,6 @@ class MainWindow(framework.ToolWindow[Settings]):
         shape_list.reload_presets(self.__favorites)
         self.save_settings()
         _logger.info("Deleted preset: %s", preset.name)
-
-    @dcc.undo
-    def apply_scale_cvs(self, scale_up: bool = True) -> None:
-        """Scales curve CVs of selected transforms around their local pivot.
-
-        Args:
-            scale_up (bool, optional): True to multiply by the configured
-                scale factor, False to divide by it. Defaults to True.
-        """
-        self.save_settings()
-
-        selection: list[str] = cmds.ls(
-            selection=True, type="transform", long=True
-        )
-        if not selection:
-            _logger.error("Select at least one controller to scale.")
-            return
-
-        factor: float = self.tool_settings().edit_scale.value()
-        if factor <= 0.0:
-            return
-
-        scale_value: float = factor if scale_up else (1.0 / factor)
-        for node in selection:
-            _scale_curve_cvs(node, scale_value)
-
-        _logger.info("Done.")
-
-    @dcc.undo
-    def apply_rotate_cvs(self, rx: float, ry: float, rz: float) -> None:
-        """Rotates curve CVs of selected transforms around their local origin.
-
-        Args:
-            rx (float): Rotation angle around local X in degrees.
-            ry (float): Rotation angle around local Y in degrees.
-            rz (float): Rotation angle around local Z in degrees.
-        """
-        selection: list[str] = cmds.ls(
-            selection=True, type="transform", long=True
-        )
-        if not selection:
-            _logger.error("Select at least one controller to rotate.")
-            return
-
-        for node in selection:
-            _rotate_curve_cvs(node, rx, ry, rz)
-
-        _logger.info("Done.")
 
     @dcc.undo
     def apply_line_width(self) -> None:
