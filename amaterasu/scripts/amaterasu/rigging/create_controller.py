@@ -1,1869 +1,1889 @@
-# ==============================================================================
+# Copyright (c) 2014-2027 takkun (takkun3d). Released under the MIT License.
 #
-# Create Controllerr
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
 #
-# ==============================================================================
+# The above copyright notice and this permission notice shall be included in all
+# copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+"""Provides tools to create, edit, and mirror rigging controllers in Maya."""
+
 from __future__ import annotations
-from typing import TYPE_CHECKING
 
-try:
-    from PySide2.QtCore import Qt, QSize, QItemSelectionModel
-    from PySide2.QtGui import QStandardItemModel, QStandardItem
-    from PySide2.QtWidgets import (
-        QWidget,
-        QVBoxLayout,
-        QHBoxLayout,
-        QGridLayout,
-        QTabWidget,
-        QListView,
-        QLineEdit,
-        QSpinBox,
-        QDoubleSpinBox,
-        QCheckBox,
-        QPushButton,
-        QLabel,
-    )
+import pathlib
+from functools import partial
 
-except ImportError:
-    if not TYPE_CHECKING:
-        from PySide6.QtCore import Qt, QSize, QItemSelectionModel
-        from PySide6.QtGui import QStandardItemModel, QStandardItem
-        from PySide6.QtWidgets import (
-            QWidget,
-            QVBoxLayout,
-            QHBoxLayout,
-            QGridLayout,
-            QTabWidget,
-            QListView,
-            QLineEdit,
-            QSpinBox,
-            QDoubleSpinBox,
-            QCheckBox,
-            QPushButton,
-            QLabel,
-        )
 from maya import cmds
-from ..lib import logger, parser, widgets
-from ..display import drawing_color, outliner_color
-from amaterasu.base import dcc
+from maya.api import OpenMaya
 
-# ==============================================================================
-#
-# Variables
-#
-# ==============================================================================
-__product__: str = 'Create Controller'
-__version__: str = '1.10'
-__doc__ = 'Create controller for rigging.'
-__copyright__ = (
-    'Copyright (c) 2014-2026 takkun (takkun3d). Released under the MIT License.'
-)
-_logger: logger.Logger = logger.get_logger(__product__)
+from amaterasu import env
+from amaterasu.base import dcc, framework, utils, widgets
+from amaterasu.base.qt import QtCore, QtGui, QtWidgets
+
+__product__: str = "Create Controller"
+__version__: str = "2.00"
+_logger: utils.Logger = utils.get_logger(__product__)
+
+SYSTEM_PRESET_DIR: pathlib.Path = env.RESOURCE_PATH / "controller"
+USER_PRESET_DIR: pathlib.Path = env.USER_DATA_DIR / "create_controller"
+
+ICON_SIZE: QtCore.QSize = QtCore.QSize(48, 48)
+GRID_SIZE: QtCore.QSize = QtCore.QSize(56, 56)
+COLOR_BUTTON_SIZE: QtCore.QSize = QtCore.QSize(68, 16)
+DEFAULT_NAME: str = "controller"
+
+FILTER_ALL: int = 0
+FILTER_SYSTEM: int = 1
+FILTER_USER: int = 2
+SOURCE_FILTERS: tuple[str, ...] = ("All", "System", "User")
+
+ROLE_PRESET_ID: int = int(QtCore.Qt.ItemDataRole.UserRole)
+ROLE_PRESET_NAME: int = ROLE_PRESET_ID + 1
+ROLE_PRESET_IS_USER: int = ROLE_PRESET_ID + 2
+ROLE_PRESET_IS_FAVORITE: int = ROLE_PRESET_ID + 3
+
+PLACEMENT_CENTER: int = 0
+PLACEMENT_EACH: int = 1
+PLACEMENT_MODES: tuple[str, ...] = ("Center", "Each")
+
+ORIENTATION_WORLD: int = 0
+ORIENTATION_TARGET: int = 1
+ORIENTATION_MODES: tuple[str, ...] = ("World", "Target")
+
+MIRROR_PLANES: tuple[str, ...] = ("XY", "YZ", "XZ")
 
 
-# ==============================================================================
-#
-# Classes
-#
-# ==============================================================================
-class Settings(parser.ToolSettings):
-    '''Settings for tool.'''
+class Settings(framework.ToolSettings):
+    """Settings for the Create Controller tool.
 
-    window_geo: parser.Variant[str] = parser.Variant('')
-    shape: parser.Variant[int] = parser.Variant(0)
-    prefix: parser.Variant[str] = parser.Variant('controller')
-    name: parser.Variant[str] = parser.Variant('C')
-    suffix: parser.Variant[str] = parser.Variant('ctrl')
-    radius: parser.Variant[float] = parser.Variant(1.0)
-    enable_line_width: parser.Variant[bool] = parser.Variant(False)
-    line_width: parser.Variant[float] = parser.Variant(1.0)
-    enable_line_color: parser.Variant[bool] = parser.Variant(False)
-    line_color: parser.Variant[list[float]] = parser.Variant(
+    Attributes:
+        window_geo (framework.Variant[str]): The saved window geometry.
+        current_tab (framework.Variant[int]): The index of the active tab.
+        shape (framework.Variant[str]): The selected controller shape preset
+            identifier.
+        source_filter (framework.Variant[int]): Source filter index
+            (0: All, 1: System, 2: User).
+        favorites_only (framework.Variant[bool]): Whether to filter the preset
+            list to favorites only.
+        favorites (framework.Variant[list[str]]): List of favorited preset
+            identifiers.
+        placement (framework.Variant[int]): Placement mode when creating
+            controllers from selection (0: Center, 1: Each).
+        orientation (framework.Variant[int]): Orientation mode when creating
+            controllers from selection (0: World, 1: Target).
+        radius (framework.Variant[float]): Uniform scale factor applied to
+            controller curve CVs.
+        offset_count (framework.Variant[int]): Number of nested offset null
+            transforms created above each controller.
+        edit_scale (framework.Variant[float]): Uniform scale factor for editing
+            existing controller CVs.
+        line_width (framework.Variant[float]): Viewport line width to apply to
+            controller curves.
+        line_color (framework.Variant[list[float]]): RGB wireframe override
+            color in [0.0, 1.0] range.
+        mirror_across (framework.Variant[int]): The mirror plane index
+            (0: XY, 1: YZ, 2: XZ).
+        mirror_search (framework.Variant[str]): Substring to search for when
+            resolving or naming mirrored controllers.
+        mirror_replace (framework.Variant[str]): Replacement substring when
+            resolving or naming mirrored controllers.
+    """
+
+    window_geo: framework.Variant[str] = framework.Variant("")
+    current_tab: framework.Variant[int] = framework.Variant(0)
+    shape: framework.Variant[str] = framework.Variant("")
+    source_filter: framework.Variant[int] = framework.Variant(FILTER_ALL)
+    favorites_only: framework.Variant[bool] = framework.Variant(False)
+    favorites: framework.Variant[list[str]] = framework.Variant([])
+    placement: framework.Variant[int] = framework.Variant(PLACEMENT_CENTER)
+    orientation: framework.Variant[int] = framework.Variant(ORIENTATION_TARGET)
+    radius: framework.Variant[float] = framework.Variant(1.0)
+    offset_count: framework.Variant[int] = framework.Variant(0)
+    edit_scale: framework.Variant[float] = framework.Variant(1.1)
+    line_width: framework.Variant[float] = framework.Variant(2.0)
+    line_color: framework.Variant[list[float]] = framework.Variant(
         [0.0, 0.275, 0.098]
     )
-    offset_number: parser.Variant[int] = parser.Variant(0)
-
-
-class Controller:
-    '''Controller'''
-
-    def create(
-        self,
-        prefix: str | None,
-        name: str | None,
-        suffix: str | None,
-        radius: float = 1.0,
-        line_width: float | None = None,
-        lineColor: list[float] | None = None,
-        offset_numer: int = 0,
-        parent: str | None = None,
-    ) -> str:
-        '''Create Controller'''
-        parent_matrix: list[float] = []
-        node_name: str = '_'.join(
-            filter(None, [prefix, name, suffix])
-        )  # f'{prefix}_{name}_{suffix}'
-
-        if parent is None:
-            selection: list[str] = cmds.ls(selection=True, type='transform')
-            if selection:
-                parent = selection[0]
-                parent_matrix = cmds.xform(
-                    selection[0], query=True, matrix=True, worldSpace=True
-                )
-        else:
-            parent_matrix = cmds.xform(
-                parent, query=True, matrix=True, worldSpace=True
-            )
-
-        # Create Offset
-        for i in range(offset_numer):
-            transform_name: str = '_'.join(
-                filter(None, [f'{prefix}Offset{i}', name, 'null'])
-            )  # f'{prefix}Offset{i}_{name}_null'
-            if parent:
-                parent = cmds.createNode(
-                    'transform', name=transform_name, parent=parent
-                )
-
-            else:
-                parent = cmds.createNode('transform', name=transform_name)
-
-        # Create Shape
-        node_name = self.create_shape(node_name)
-        self.set_cv_curve_style(node_name, radius, line_width, lineColor)
-        if parent:
-            node_name = cmds.parent(node_name, parent)[0]
-
-        if parent_matrix:
-            cmds.xform(node_name, matrix=parent_matrix, worldSpace=True)
-
-        cmds.select(node_name)
-        return node_name
-
-    def create_shape(self, node_name: str) -> str:
-        '''Creaate Shape'''
-        return node_name
-
-    def set_cv_curve_style(
-        self,
-        node_name: str,
-        radius: float = 1.0,
-        line_width: float | None = None,
-        line_color: list[float] | None = None,
-    ) -> None:
-        '''Set curve style'''
-        shapes: list[str] = (
-            cmds.listRelatives(node_name, shapes=True, path=True) or []
-        )
-        for shape in shapes:
-            cmds.scale(radius, radius, radius, shape + '.cv[*]')
-
-        if line_width is not None:
-            for shape in shapes:
-                cmds.setAttr(f'{shape}.lineWidth', line_width)
-
-        if line_color is not None:
-            cmds.setAttr(f'{node_name}.overrideEnabled', True)
-            cmds.setAttr(f'{node_name}.overrideRGBColors', 1)
-            cmds.setAttr(
-                f'{node_name}.overrideColorRGB', *line_color, type='double3'
-            )
-
-    @classmethod
-    def widget(cls, icon: str) -> QStandardItem:
-        '''Create widget.'''
-        item = QStandardItem()
-        item.setIcon(widgets.icon_from_file_name(icon))
-        item.setData(cls())
-        return item
-
-
-class Circle(Controller):
-    '''Circle'''
-
-    def create_shape(self, node_name: str) -> str:
-        '''Creaate Shape[override]'''
-        node_name = cmds.circle(
-            name=node_name,
-            center=[0, 0, 0],
-            normal=[0, 1, 0],
-            sweep=360,
-            radius=1,
-            degree=3,
-            sections=8,
-            constructionHistory=False,
-        )[0]
-        return node_name
-
-    @classmethod
-    def widget(cls, icon: str = '') -> QStandardItem:
-        '''Create widget.[override]'''
-        return super().widget('rigging/a_circle.png')
-
-
-class Square(Controller):
-    def create_shape(self, node_name: str) -> str:
-        '''Creaate Shape[override]'''
-        node_name = cmds.curve(
-            name=node_name,
-            degree=1,
-            point=[(1, 0, -1), (1, 0, 1), (-1, 0, 1), (-1, 0, -1)],
-            knot=[0, 1, 2, 3],
-        )
-        cmds.closeCurve(
-            node_name,
-            constructionHistory=False,
-            preserveShape=1,
-            replaceOriginal=True,
-            blendBias=0.5,
-            blendKnotInsertion=True,
-            parameter=0.1,
-        )
-        # renamer.normalize_shape_name(node_name)
-        dcc.node.normalize_shape_name(node_name)
-        return node_name
-
-    @classmethod
-    def widget(cls, icon: str = '') -> QStandardItem:
-        '''Create widget.[override]'''
-        return super().widget('rigging/a_square.png')
-
-
-class Triangle(Controller):
-    def create_shape(self, node_name: str) -> str:
-        '''Creaate Shape[override]'''
-        node_name = cmds.curve(
-            name=node_name,
-            degree=1,
-            point=[(0, 0, 1), (0.866026, 0, -0.5), (-0.866026, 0, -0.5)],
-            knot=[0, 1, 2],
-        )
-        cmds.closeCurve(
-            node_name,
-            constructionHistory=False,
-            preserveShape=1,
-            replaceOriginal=True,
-            blendBias=0.5,
-            blendKnotInsertion=True,
-            parameter=0.1,
-        )
-        # renamer.normalize_shape_name(node_name)
-        dcc.node.normalize_shape_name(node_name)
-        return node_name
-
-    @classmethod
-    def widget(cls, icon: str = '') -> QStandardItem:
-        '''Create widget.[override]'''
-        return super().widget('rigging/a_triangle.png')
-
-
-class Cross(Controller):
-    def create_shape(self, node_name: str) -> str:
-        node_name = cmds.curve(
-            name=node_name,
-            degree=1,
-            point=[
-                (0.5, 0, -1),
-                (0.5, 0, -0.5),
-                (1, 0, -0.5),
-                (1, 0, 0.5),
-                (0.5, 0, 0.5),
-                (0.5, 0, 1),
-                (-0.5, 0, 1),
-                (-0.5, 0, 0.5),
-                (-1, 0, 0.5),
-                (-1, 0, -0.5),
-                (-0.5, 0, -0.5),
-                (-0.5, 0, -1),
-            ],
-            knot=[i for i in range(11 + 1)],
-        )
-        cmds.closeCurve(
-            node_name,
-            constructionHistory=False,
-            preserveShape=1,
-            replaceOriginal=True,
-            blendBias=0.5,
-            blendKnotInsertion=True,
-            parameter=0.1,
-        )
-        # renamer.normalize_shape_name(node_name)
-        dcc.node.normalize_shape_name(node_name)
-        return node_name
-
-    @classmethod
-    def widget(cls, icon: str = '') -> QStandardItem:
-        return super().widget('rigging/a_cross.png')
-
-
-class Arrow1(Controller):
-    def create_shape(self, node_name: str) -> str:
-        node_name = cmds.curve(
-            name=node_name,
-            degree=1,
-            point=[
-                (0, 0, -1),
-                (0.6, 0, 0),
-                (0.3, 0, 0),
-                (0.3, 0, 1),
-                (-0.3, 0, 1),
-                (-0.3, 0, 0),
-                (-0.6, 0, 0),
-            ],
-            knot=[i for i in range(6 + 1)],
-        )
-        cmds.closeCurve(
-            node_name,
-            constructionHistory=False,
-            preserveShape=1,
-            replaceOriginal=True,
-            blendBias=0.5,
-            blendKnotInsertion=True,
-            parameter=0.1,
-        )
-        # renamer.normalize_shape_name(node_name)
-        dcc.node.normalize_shape_name(node_name)
-        return node_name
-
-    @classmethod
-    def widget(cls, icon: str = '') -> QStandardItem:
-        return super().widget('rigging/a_arrow1.png')
-
-
-class Arrow2(Controller):
-    def create_shape(self, node_name: str) -> str:
-        node_name = cmds.curve(
-            name=node_name,
-            degree=1,
-            point=[
-                (0, 0, -1),
-                (0.3, 0, -0.5),
-                (0.15, 0, -0.5),
-                (0.15, 0, 0.5),
-                (0.3, 0, 0.5),
-                (0, 0, 1),
-                (-0.3, 0, 0.5),
-                (-0.15, 0, 0.5),
-                (-0.15, 0, -0.5),
-                (-0.3, 0, -0.5),
-            ],
-            knot=[i for i in range(9 + 1)],
-        )
-        cmds.closeCurve(
-            node_name,
-            constructionHistory=False,
-            preserveShape=1,
-            replaceOriginal=True,
-            blendBias=0.5,
-            blendKnotInsertion=True,
-            parameter=0.1,
-        )
-        # renamer.normalize_shape_name(node_name)
-        dcc.node.normalize_shape_name(node_name)
-        return node_name
-
-    @classmethod
-    def widget(cls, icon: str = '') -> QStandardItem:
-        return super().widget('rigging/a_arrow2.png')
-
-
-class Arrow3(Controller):
-    def create_shape(self, node_name: str) -> str:
-        node_name = cmds.curve(
-            name=node_name,
-            degree=1,
-            point=[
-                (0, 0, -1),
-                (0.3, 0, -0.5),
-                (0.15, 0, -0.5),
-                (0.15, 0, -0.15),
-                (0.5, 0, -0.15),
-                (0.5, 0, -0.3),
-                (1, 0, 0),
-                (0.5, 0, 0.3),
-                (0.5, 0, 0.15),
-                (0.15, 0, 0.15),
-                (0.15, 0, 0.5),
-                (0.3, 0, 0.5),
-                (0, 0, 1),
-                (-0.3, 0, 0.5),
-                (-0.15, 0, 0.5),
-                (-0.15, 0, 0.15),
-                (-0.5, 0, 0.15),
-                (-0.5, 0, 0.3),
-                (-1, 0, 0),
-                (-0.5, 0, -0.3),
-                (-0.5, 0, -0.15),
-                (-0.15, 0, -0.15),
-                (-0.15, 0, -0.5),
-                (-0.3, 0, -0.5),
-            ],
-            knot=[i for i in range(23 + 1)],
-        )
-        cmds.closeCurve(
-            node_name,
-            constructionHistory=False,
-            preserveShape=1,
-            replaceOriginal=True,
-            blendBias=0.5,
-            blendKnotInsertion=True,
-            parameter=0.1,
-        )
-        # renamer.normalize_shape_name(node_name)
-        dcc.node.normalize_shape_name(node_name)
-        return node_name
-
-    @classmethod
-    def widget(cls, icon: str = '') -> QStandardItem:
-        return super().widget('rigging/a_arrow3.png')
-
-
-class Arrow4(Controller):
-    def create_shape(self, node_name: str) -> str:
-        node_name = cmds.curve(
-            name=node_name,
-            degree=1,
-            point=[
-                (0.763255, 0, -1),
-                (0.513251, 0, -0.499364),
-                (0.410247, 0, -0.661048),
-                (0.348945, 0, -0.610739),
-                (0.241531, 0, -0.479855),
-                (0.161715, 0, -0.33053),
-                (0.112565, 0, -0.168503),
-                (0.0959685, 0, 3.1461e-08),
-                (-0.0959685, 0, -3.1461e-08),
-                (-0.0756843, 0, -0.205948),
-                (-0.0156114, 0, -0.403981),
-                (0.0819415, 0, -0.586489),
-                (0.213225, 0, -0.746459),
-                (0.306873, 0, -0.823313),
-                (0.203868, 0, -0.984998),
-            ],
-            knot=[i for i in range(14 + 1)],
-        )
-        cmds.closeCurve(
-            node_name,
-            constructionHistory=False,
-            preserveShape=1,
-            replaceOriginal=True,
-            blendBias=0.5,
-            blendKnotInsertion=True,
-            parameter=0.1,
-        )
-        # renamer.normalize_shape_name(node_name)
-        dcc.node.normalize_shape_name(node_name)
-        return node_name
-
-    @classmethod
-    def widget(cls, icon: str = '') -> QStandardItem:
-        return super().widget('rigging/a_arrow4.png')
-
-
-class Arrow5(Controller):
-    def create_shape(self, node_name: str) -> str:
-        node_name = cmds.curve(
-            name=node_name,
-            degree=1,
-            point=[
-                (0.763255, 0, -1),
-                (0.513251, 0, -0.499364),
-                (0.410247, 0, -0.661048),
-                (0.348945, 0, -0.610739),
-                (0.241531, 0, -0.479855),
-                (0.161715, 0, -0.33053),
-                (0.112565, 0, -0.168503),
-                (0.0959685, 0, -3.1461e-08),
-                (0.112565, 0, 0.168503),
-                (0.161715, 0, 0.33053),
-                (0.241531, 0, 0.479855),
-                (0.348945, 0, 0.610739),
-                (0.410247, 0, 0.661048),
-                (0.513251, 0, 0.499364),
-                (0.763255, 0, 1),
-                (0.203868, 0, 0.984998),
-                (0.306873, 0, 0.823313),
-                (0.213225, 0, 0.746459),
-                (0.0819415, 0, 0.586489),
-                (-0.0156114, 0, 0.403981),
-                (-0.0756843, 0, 0.205948),
-                (-0.0959685, 0, 3.1461e-08),
-                (-0.0756843, 0, -0.205948),
-                (-0.0156114, 0, -0.403981),
-                (0.0819415, 0, -0.586489),
-                (0.213225, 0, -0.746459),
-                (0.306873, 0, -0.823313),
-                (0.203868, 0, -0.984998),
-            ],
-            knot=[i for i in range(27 + 1)],
-        )
-        cmds.closeCurve(
-            node_name,
-            constructionHistory=False,
-            preserveShape=1,
-            replaceOriginal=True,
-            blendBias=0.5,
-            blendKnotInsertion=True,
-            parameter=0.1,
-        )
-        # renamer.normalize_shape_name(node_name)
-        dcc.node.normalize_shape_name(node_name)
-        return node_name
-
-    @classmethod
-    def widget(cls, icon: str = '') -> QStandardItem:
-        return super().widget('rigging/a_arrow5.png')
-
-
-class Arch(Controller):
-    def create_shape(self, node_name: str) -> str:
-        circleA: str = cmds.circle(
-            name='ctl#',
-            center=[0, 0, 0],
-            normal=[0, 1, 0],
-            sweep=180,
-            radius=1,
-            degree=3,
-            sections=8,
-            constructionHistory=False,
-        )[0]
-        cmds.setAttr(f'{circleA}.ry', -90)
-        cmds.makeIdentity(
-            circleA,
-            apply=True,
-            translate=True,
-            rotate=True,
-            scale=True,
-            normal=False,
-        )
-
-        circleB: str = cmds.circle(
-            name='ctl#',
-            center=[0, 0, 0],
-            normal=[0, 1, 0],
-            sweep=180,
-            radius=0.7,
-            degree=3,
-            sections=8,
-            constructionHistory=False,
-        )[0]
-        cmds.setAttr(f'{circleB}.ry', -90)
-        cmds.makeIdentity(
-            circleB,
-            apply=True,
-            translate=True,
-            rotate=True,
-            scale=True,
-            normal=False,
-        )
-
-        lineA: str = cmds.curve(
-            name='ctl#', degree=1, point=[(-1, 0, 0), (-0.7, 0, 0)], knot=[0, 1]
-        )
-        lineB: str = cmds.curve(
-            name='ctl#', degree=1, point=[(0.7, 0, 0), (1, 0, 0)], knot=[0, 1]
-        )
-
-        cmds.attachCurve(circleA, lineA, keepMultipleKnots=True, blendBias=0.5)
-        cmds.attachCurve(circleB, lineB, keepMultipleKnots=True, blendBias=0.5)
-        cmds.attachCurve(
-            circleA, circleB, keepMultipleKnots=True, blendBias=0.5
-        )
-        cmds.delete(circleB, lineA, lineB)
-        node_name = cmds.rename(circleA, node_name)
-        # renamer.normalize_shape_name(node_name)
-        dcc.node.normalize_shape_name(node_name)
-        return node_name
-
-    @classmethod
-    def widget(cls, icon: str = '') -> QStandardItem:
-        return super().widget('rigging/a_arch.png')
-
-
-class Ellipse(Controller):
-    def create_shape(self, node_name: str) -> str:
-        circleA: str = cmds.circle(
-            name='ctl#',
-            center=[0, 0, 0],
-            normal=[0, 1, 0],
-            sweep=180,
-            radius=0.5,
-            degree=3,
-            sections=8,
-            constructionHistory=False,
-        )[0]
-        cmds.setAttr(f'{circleA}.tz', -0.5)
-        cmds.setAttr(f'{circleA}.ry', -90)
-        cmds.makeIdentity(
-            circleA,
-            apply=True,
-            translate=True,
-            rotate=True,
-            scale=True,
-            normal=False,
-        )
-
-        circleB: str = cmds.circle(
-            name='ctl#',
-            center=[0, 0, 0],
-            normal=[0, 1, 0],
-            sweep=180,
-            radius=0.5,
-            degree=3,
-            sections=8,
-            constructionHistory=False,
-        )[0]
-        cmds.setAttr(f'{circleB}.tz', 0.5)
-        cmds.setAttr(f'{circleB}.ry', 90)
-        cmds.makeIdentity(
-            circleB,
-            apply=True,
-            translate=True,
-            rotate=True,
-            scale=True,
-            normal=False,
-        )
-
-        lineA: str = cmds.curve(
-            name='ctl#',
-            degree=1,
-            point=[(-0.5, 0, -0.5), (-0.5, 0, 0.5)],
-            knot=[0, 1],
-        )
-        lineB: str = cmds.curve(
-            name='ctl#',
-            degree=1,
-            point=[(0.5, 0, -0.5), (0.5, 0, 0.5)],
-            knot=[0, 1],
-        )
-
-        cmds.attachCurve(circleA, lineA, keepMultipleKnots=True, blendBias=0.5)
-        cmds.attachCurve(circleB, lineB, keepMultipleKnots=True, blendBias=0.5)
-        cmds.attachCurve(
-            circleA, circleB, keepMultipleKnots=True, blendBias=0.5
-        )
-        cmds.delete(circleB, lineA, lineB)
-        node_name = cmds.rename(circleA, node_name)
-        # renamer.normalize_shape_name(node_name)
-        dcc.node.normalize_shape_name(node_name)
-        return node_name
-
-    @classmethod
-    def widget(cls, icon: str = '') -> QStandardItem:
-        return super().widget('rigging/a_ellipse.png')
-
-
-class Star(Controller):
-    def create_shape(self, node_name: str) -> str:
-        node_name = cmds.curve(
-            name=node_name,
-            degree=1,
-            point=[
-                (0, 0, -0.948926),
-                (0.308316, 0, -0.324186),
-                (1.0, 0, -0.22401),
-                (0.498872, 0, 0.262274),
-                (0.61665, 0, 0.948926),
-                (0, 0, 0.62472),
-                (-0.61665, 0, 0.948926),
-                (-0.498884, 0, 0.262274),
-                (-1.0, 0, -0.22401),
-                (-0.30833, 0, -0.324186),
-            ],
-            knot=[i for i in range(9 + 1)],
-        )
-        cmds.closeCurve(
-            node_name,
-            constructionHistory=False,
-            preserveShape=1,
-            replaceOriginal=True,
-            blendBias=0.5,
-            blendKnotInsertion=True,
-            parameter=0.1,
-        )
-        # renamer.normalize_shape_name(node_name)
-        dcc.node.normalize_shape_name(node_name)
-        return node_name
-
-    @classmethod
-    def widget(cls, icon: str = '') -> QStandardItem:
-        return super().widget('rigging/a_star.png')
-
-
-class VectorCircle(Controller):
-    def create_shape(self, node_name: str) -> str:
-        node_name = cmds.curve(
-            name=node_name,
-            degree=1,
-            point=[
-                (0, 0, -1),
-                (0.156072, 0, -0.784628),
-                (0.306147, 0, -0.739104),
-                (0.444456, 0, -0.665176),
-                (0.565685, 0, -0.565685),
-                (0.665176, 0, -0.444456),
-                (0.739103, 0, -0.306147),
-                (0.784628, 0, -0.156072),
-                (0.8, 0, 1.3113e-07),
-                (0.784628, 0, 0.156072),
-                (0.739103, 0, 0.306147),
-                (0.665175, 0, 0.444456),
-                (0.565685, 0, 0.565685),
-                (0.444456, 0, 0.665175),
-                (0.306146, 0, 0.739103),
-                (0.156072, 0, 0.784628),
-                (-2.6226e-07, 0, 0.799999),
-                (-0.156072, 0, 0.784628),
-                (-0.306147, 0, 0.739103),
-                (-0.444456, 0, 0.665175),
-                (-0.565685, 0, 0.565685),
-                (-0.665175, 0, 0.444456),
-                (-0.739103, 0, 0.306146),
-                (-0.784628, 0, 0.156072),
-                (-0.799999, 0, -3.57628e-07),
-                (-0.784627, 0, -0.156072),
-                (-0.739103, 0, -0.306147),
-                (-0.665175, 0, -0.444456),
-                (-0.565685, 0, -0.565685),
-                (-0.444455, 0, -0.665175),
-                (-0.306146, 0, -0.739103),
-                (-0.156072, 0, -0.784627),
-            ],
-            knot=[i for i in range(31 + 1)],
-        )
-        cmds.closeCurve(
-            node_name,
-            constructionHistory=False,
-            preserveShape=1,
-            replaceOriginal=True,
-            blendBias=0.5,
-            blendKnotInsertion=True,
-            parameter=0.1,
-        )
-        # renamer.normalize_shape_name(node_name)
-        dcc.node.normalize_shape_name(node_name)
-        return node_name
-
-    @classmethod
-    def widget(cls, icon: str = '') -> QStandardItem:
-        return super().widget('rigging/a_vector_circle.png')
-
-
-class Gear(Controller):
-    def create_shape(self, node_name: str) -> str:
-        node_name = cmds.curve(
-            name=node_name,
-            degree=1,
-            point=[
-                (-0.140012, 0, -1),
-                (0.140013, 0, -1),
-                (0.173862, 0, -0.8),
-                (0.312145, 0, -0.753583),
-                (0.442747, 0, -0.688624),
-                (0.608104, 0, -0.80611),
-                (0.806111, 0, -0.608103),
-                (0.688625, 0, -0.442747),
-                (0.753584, 0, -0.312144),
-                (0.800001, 0, -0.173861),
-                (1.000001, 0, -0.140012),
-                (1.000001, 0, 0.140013),
-                (0.800001, 0, 0.173862),
-                (0.753584, 0, 0.312145),
-                (0.688625, 0, 0.442747),
-                (0.806111, 0, 0.608104),
-                (0.608104, 0, 0.806111),
-                (0.442747, 0, 0.688625),
-                (0.312145, 0, 0.753584),
-                (0.173862, 0, 0.800001),
-                (0.140013, 0, 1.000001),
-                (-0.140012, 0, 1.000001),
-                (-0.173861, 0, 0.800001),
-                (-0.312144, 0, 0.753584),
-                (-0.442747, 0, 0.688625),
-                (-0.608103, 0, 0.806111),
-                (-0.80611, 0, 0.608104),
-                (-0.688624, 0, 0.442747),
-                (-0.753583, 0, 0.312145),
-                (-0.8, 0, 0.173862),
-                (-1, 0, 0.140013),
-                (-1, 0, -0.140012),
-                (-0.8, 0, -0.173861),
-                (-0.753583, 0, -0.312144),
-                (-0.688624, 0, -0.442747),
-                (-0.80611, 0, -0.608103),
-                (-0.608103, 0, -0.80611),
-                (-0.442747, 0, -0.688624),
-                (-0.312144, 0, -0.753584),
-                (-0.173861, 0, -0.8),
-            ],
-            knot=[i for i in range(39 + 1)],
-        )
-        cmds.closeCurve(
-            node_name,
-            constructionHistory=False,
-            preserveShape=1,
-            replaceOriginal=True,
-            blendBias=0.5,
-            blendKnotInsertion=True,
-            parameter=0.1,
-        )
-
-        curveB: str = cmds.curve(
-            name=node_name,
-            degree=1,
-            point=[
-                (-1.71224e-09, 0, -0.305877),
-                (0.0596737, 0, -0.3),
-                (0.117054, 0, -0.282594),
-                (0.169937, 0, -0.254328),
-                (0.216288, 0, -0.216288),
-                (0.254328, 0, -0.169936),
-                (0.282594, 0, -0.117054),
-                (0.3, 0, -0.0596737),
-                (0.305878, 0, -1.71224e-09),
-                (0.3, 0, 0.0596737),
-                (0.282595, 0, 0.117054),
-                (0.254328, 0, 0.169937),
-                (0.216289, 0, 0.216288),
-                (0.169937, 0, 0.254328),
-                (0.117055, 0, 0.282594),
-                (0.0596744, 0, 0.3),
-                (6.70209e-07, 0, 0.305878),
-                (-0.0596731, 0, 0.3),
-                (-0.117054, 0, 0.282594),
-                (-0.169936, 0, 0.254328),
-                (-0.216287, 0, 0.216289),
-                (-0.254327, 0, 0.169937),
-                (-0.282594, 0, 0.117055),
-                (-0.3, 0, 0.0596744),
-                (-0.305877, 0, 6.70209e-07),
-                (-0.3, 0, -0.0596731),
-                (-0.282594, 0, -0.117054),
-                (-0.254328, 0, -0.169936),
-                (-0.216288, 0, -0.216287),
-                (-0.169936, 0, -0.254327),
-                (-0.117054, 0, -0.282593),
-                (-0.0596737, 0, -0.3),
-            ],
-            knot=[i for i in range(31 + 1)],
-        )
-        cmds.closeCurve(
-            curveB,
-            constructionHistory=False,
-            preserveShape=1,
-            replaceOriginal=True,
-            blendBias=0.5,
-            blendKnotInsertion=True,
-            parameter=0.1,
-        )
-        # combine_shapes.apply(node_name, [curveB])
-        dcc.shape.combine(node_name, [curveB])
-        # renamer.normalize_shape_name(node_name)
-        dcc.node.normalize_shape_name(node_name)
-        return node_name
-
-    @classmethod
-    def widget(cls, icon: str = '') -> QStandardItem:
-        return super().widget('rigging/a_gear.png')
-
-
-class Cube(Controller):
-    def create_shape(self, node_name: str) -> str:
-        node_name = cmds.curve(
-            name=node_name,
-            degree=1,
-            point=[
-                (1, 1, 1),
-                (-1, 1, 1),
-                (-1, 1, -1),
-                (1, 1, -1),
-                (1, 1, 1),
-                (1, -1, 1),
-                (1, -1, -1),
-                (1, 1, -1),
-                (1, -1, -1),
-                (-1, -1, -1),
-                (-1, 1, -1),
-                (-1, -1, -1),
-                (-1, -1, 1),
-                (-1, 1, 1),
-                (-1, -1, 1),
-                (1, -1, 1),
-            ],
-            knot=[i for i in range(15 + 1)],
-        )
-        # renamer.normalize_shape_name(node_name)
-        dcc.node.normalize_shape_name(node_name)
-        return node_name
-
-    @classmethod
-    def widget(cls, icon: str = '') -> QStandardItem:
-        return super().widget('rigging/a_cube.png')
-
-
-class Sphere(Controller):
-    def create_shape(self, node_name: str) -> str:
-        node_name = cmds.circle(
-            name=node_name,
-            center=[0, 0, 0],
-            normal=[1, 0, 0],
-            sweep=360,
-            radius=1,
-            degree=3,
-            sections=8,
-            constructionHistory=False,
-        )[0]
-        curveB: str = cmds.circle(
-            center=[0, 0, 0],
-            normal=[0, 1, 0],
-            sweep=360,
-            radius=1,
-            degree=3,
-            sections=8,
-            constructionHistory=False,
-        )[0]
-        curveC: str = cmds.circle(
-            center=[0, 0, 0],
-            normal=[0, 0, 1],
-            sweep=360,
-            radius=1,
-            degree=3,
-            sections=8,
-            constructionHistory=False,
-        )[0]
-        # combine_shapes.apply(node_name, [curveB, curveC])
-        dcc.shape.combine(node_name, [curveB, curveC])
-        # renamer.normalize_shape_name(node_name)
-        dcc.node.normalize_shape_name(node_name)
-        return node_name
-
-    @classmethod
-    def widget(cls, icon: str = '') -> QStandardItem:
-        return super().widget('rigging/a_sphere.png')
-
-
-class Pyramid(Controller):
-    def create_shape(self, node_name: str) -> str:
-        node_name = cmds.curve(
-            name=node_name,
-            degree=1,
-            point=[
-                (0, 1, 0),
-                (-1, -1, -1),
-                (-1, -1, 1),
-                (0, 1, 0),
-                (-1, -1, 1),
-                (1, -1, 1),
-                (0, 1, 0),
-                (1, -1, 1),
-                (1, -1, -1),
-                (0, 1, 0),
-                (1, -1, -1),
-                (-1, -1, -1),
-            ],
-            knot=[i for i in range(11 + 1)],
-        )
-        cmds.closeCurve(
-            node_name,
-            constructionHistory=False,
-            preserveShape=1,
-            replaceOriginal=True,
-            blendBias=0.5,
-            blendKnotInsertion=True,
-            parameter=0.1,
-        )
-        # renamer.normalize_shape_name(node_name)
-        dcc.node.normalize_shape_name(node_name)
-        return node_name
-
-    @classmethod
-    def widget(cls, icon: str = '') -> QStandardItem:
-        return super().widget('rigging/a_pyramid.png')
-
-
-class TriPyramid(Controller):
-    def create_shape(self, node_name: str) -> str:
-        node_name = cmds.curve(
-            name=node_name,
-            degree=1,
-            point=[
-                (0, 1, 0),
-                (0.866026, -1, -0.5),
-                (0, -1, 1),
-                (0, 1, 0),
-                (0, -1, 1),
-                (-0.866026, -1, -0.5),
-                (0, 1, 0),
-                (-0.866026, -1, -0.5),
-                (0.866026, -1, -0.5),
-            ],
-            knot=[i for i in range(8 + 1)],
-        )
-        # renamer.normalize_shape_name(node_name)
-        dcc.node.normalize_shape_name(node_name)
-        return node_name
-
-    @classmethod
-    def widget(cls, icon: str = '') -> QStandardItem:
-        return super().widget('rigging/a_tri_pyramid.png')
-
-
-class Octahedron(Controller):
-    def create_shape(self, node_name: str) -> str:
-        node_name = cmds.curve(
-            name=node_name,
-            degree=1,
-            point=[
-                (0, 1, 0),
-                (0, 0, -1),
-                (1, 0, 0),
-                (0, 1, 0),
-                (1, 0, 0),
-                (0, 0, 1),
-                (0, 1, 0),
-                (0, 0, 1),
-                (-1, 0, 0),
-                (0, 1, 0),
-                (-1, 0, 0),
-                (0, 0, -1),
-                (0, -1, 0),
-                (1, 0, 0),
-                (0, -1, 0),
-                (0, 0, 1),
-                (0, -1, 0),
-                (-1, 0, 0),
-            ],
-            knot=[i for i in range(17 + 1)],
-        )
-        # renamer.normalize_shape_name(node_name)
-        dcc.node.normalize_shape_name(node_name)
-        return node_name
-
-    @classmethod
-    def widget(cls, icon: str = '') -> QStandardItem:
-        return super().widget('rigging/a_octahedron.png')
-
-
-class Cylinder(Controller):
-    def create_shape(self, node_name: str) -> str:
-        node_name = cmds.curve(
-            name=node_name,
-            degree=1,
-            point=[
-                (4.47035e-07, 1, -0.999999),
-                (0.195091, 1, -0.980784),
-                (0.382683, 1, -0.923878),
-                (0.55557, 1, -0.831468),
-                (0.707106, 1, -0.707106),
-                (0.831469, 1, -0.555569),
-                (0.923879, 1, -0.382683),
-                (0.980784, 1, -0.19509),
-                (1, 1, 0),
-                (0.980785, 1, 0.19509),
-                (0.923879, 1, 0.382683),
-                (0.831469, 1, 0.55557),
-                (0.707107, 1, 0.707107),
-                (0.55557, 1, 0.83147),
-                (0.382683, 1, 0.923879),
-                (0.19509, 1, 0.980785),
-                (-1.63913e-07, 1, 1),
-                (-0.19509, 1, 0.980785),
-                (-0.382683, 1, 0.923879),
-                (-0.55557, 1, 0.831469),
-                (-0.707107, 1, 0.707106),
-                (-0.831469, 1, 0.55557),
-                (-0.923879, 1, 0.382683),
-                (-0.980785, 1, 0.19509),
-                (-0.999999, 1, -3.27826e-07),
-                (-0.980785, 1, -0.195091),
-                (-0.923879, 1, -0.382683),
-                (-0.831469, 1, -0.55557),
-                (-0.707106, 1, -0.707106),
-                (-0.555569, 1, -0.831469),
-                (-0.382683, 1, -0.923879),
-                (-0.19509, 1, -0.980784),
-                (4.47035e-07, 1, -0.999999),
-                (4.47035e-07, -1, -0.999999),
-                (0.195091, -1, -0.980784),
-                (0.382683, -1, -0.923878),
-                (0.55557, -1, -0.831468),
-                (0.707106, -1, -0.707106),
-                (0.831469, -1, -0.555569),
-                (0.923879, -1, -0.382683),
-                (0.980784, -1, -0.19509),
-                (1, -1, 0),
-                (1, 1, 0),
-                (1, -1, 0),
-                (0.980785, -1, 0.19509),
-                (0.923879, -1, 0.382683),
-                (0.831469, -1, 0.55557),
-                (0.707107, -1, 0.707107),
-                (0.55557, -1, 0.83147),
-                (0.382683, -1, 0.923879),
-                (0.19509, -1, 0.980785),
-                (-1.63913e-07, -1, 1),
-                (-1.63913e-07, 1, 1),
-                (-1.63913e-07, -1, 1),
-                (-0.19509, -1, 0.980785),
-                (-0.382683, -1, 0.923879),
-                (-0.55557, -1, 0.831469),
-                (-0.707107, -1, 0.707106),
-                (-0.831469, -1, 0.55557),
-                (-0.923879, -1, 0.382683),
-                (-0.980785, -1, 0.19509),
-                (-0.999999, -1, -3.27826e-07),
-                (-0.999999, 1, -3.27826e-07),
-                (-0.999999, -1, -3.27826e-07),
-                (-0.980785, -1, -0.195091),
-                (-0.923879, -1, -0.382683),
-                (-0.831469, -1, -0.55557),
-                (-0.707106, -1, -0.707106),
-                (-0.555569, -1, -0.831469),
-                (-0.382683, -1, -0.923879),
-                (-0.19509, -1, -0.980784),
-                (4.47035e-07, -1, -0.999999),
-            ],
-            knot=[i for i in range(71 + 1)],
-        )
-        # renamer.normalize_shape_name(node_name)
-        dcc.node.normalize_shape_name(node_name)
-        return node_name
-
-    @classmethod
-    def widget(cls, icon: str = '') -> QStandardItem:
-        return super().widget('rigging/a_cylinder.png')
-
-
-class Locator(Controller):
-    def create_shape(self, node_name: str) -> str:
-        node_name = cmds.curve(
-            name=node_name, degree=1, point=[(1, 0, 0), (-1, 0, 0)], knot=[0, 1]
-        )
-        curveB: str = cmds.curve(
-            name=node_name, degree=1, point=[(0, 1, 0), (0, -1, 0)], knot=[0, 1]
-        )
-        curveC: str = cmds.curve(
-            name=node_name, degree=1, point=[(0, 0, 1), (0, 0, -1)], knot=[0, 1]
-        )
-
-        # combine_shapes.apply(node_name, [curveB, curveC])
-        dcc.shape.combine(node_name, [curveB, curveC])
-        # renamer.normalize_shape_name(node_name)
-        dcc.node.normalize_shape_name(node_name)
-        return node_name
-
-    @classmethod
-    def widget(cls, icon: str = '') -> QStandardItem:
-        return super().widget('rigging/a_locator.png')
-
-
-class Root(Controller):
-    def create_shape(self, node_name: str) -> str:
-        node_name = cmds.circle(
-            name=node_name,
-            center=[0, 0, 0],
-            normal=[0, 1, 0],
-            sweep=360,
-            radius=1,
-            degree=3,
-            sections=8,
-            constructionHistory=False,
-        )[0]
-        cmds.setAttr(f'{node_name}.ry', 180)
-        cmds.makeIdentity(
-            node_name,
-            apply=True,
-            translate=True,
-            rotate=True,
-            scale=True,
-            normal=False,
-        )
-
-        curveB = cmds.curve(
-            name=node_name,
-            degree=1,
-            point=[(0, 0, 1), (0.866026, 0, -0.5), (-0.866026, 0, -0.5)],
-            knot=[0, 1, 2],
-        )
-        cmds.closeCurve(
-            curveB,
-            constructionHistory=False,
-            preserveShape=1,
-            replaceOriginal=True,
-            blendBias=0.5,
-            blendKnotInsertion=True,
-            parameter=0.1,
-        )
-        # combine_shapes.apply(node_name, [curveB])
-        dcc.shape.combine(node_name, [curveB])
-        # renamer.normalize_shape_name(node_name)
-        dcc.node.normalize_shape_name(node_name)
-        return node_name
-
-    @classmethod
-    def widget(cls, icon: str = '') -> QStandardItem:
-        return super().widget('rigging/a_root.png')
-
-
-class Manipulator(Controller):
-    def create_shape(self, node_name: str) -> str:
-        node_name = cmds.curve(
-            name=node_name,
-            degree=1,
-            point=[
-                (0, 1, 0),
-                (0.15, 0.75, 0),
-                (-0.15, 0.75, 0),
-                (0, 1, 0),
-                (0, 0.75, -0.15),
-                (-6.95453e-09, 0.75, 0.15),
-                (0, 1, 0),
-                (0, 0, 0),
-                (0, 0, -1),
-                (-6.95453e-09, 0.15, -0.75),
-                (0, -0.15, -0.75),
-                (0, 0, -1),
-                (-0.15, 0, -0.75),
-                (0.15, 0, -0.75),
-                (0, 0, -1),
-                (0, 0, 0),
-                (1, 0, 0),
-                (0.75, 0.15, 0),
-                (0.75, -0.15, 0),
-                (1, 0, 0),
-                (0.75, 0, -0.15),
-                (0.75, 6.95453e-09, 0.15),
-                (1, 0, 0),
-                (0, 0, 0),
-                (0, -1, 0),
-                (0.15, -0.75, 0),
-                (-0.15, -0.75, 0),
-                (0, -1, 0),
-                (0, -0.75, -0.15),
-                (6.95453e-09, -0.75, 0.15),
-                (0, -1, 0),
-                (0, 0, 0),
-                (0, 0, 1),
-                (0.15, 0, 0.75),
-                (-0.15, 0, 0.75),
-                (0, 0, 1),
-                (-6.95453e-09, -0.15, 0.75),
-                (0, 0.15, 0.75),
-                (0, 0, 1),
-                (0, 0, 0),
-                (-1, 0, 0),
-                (-0.75, -6.95453e-09, 0.15),
-                (-0.75, 0, -0.15),
-                (-1, 0, 0),
-                (-0.75, -0.15, 0),
-                (-0.75, 0.15, 0),
-                (-1, 0, 0),
-            ],
-            knot=[i for i in range(46 + 1)],
-        )
-        # renamer.normalize_shape_name(node_name)
-        dcc.node.normalize_shape_name(node_name)
-        return node_name
-
-    @classmethod
-    def widget(cls, icon: str = '') -> QStandardItem:
-        return super().widget('rigging/a_manipulator.png')
-
-
-class Tag(Controller):
-    def create_shape(self, node_name: str) -> str:
-        node_name = cmds.curve(
-            name=node_name,
-            degree=1,
-            point=[
-                (0, 0, 0),
-                (-1.49012e-08, 0, -0.8),
-                (0.0382683, 0, -0.807612),
-                (0.0707107, 0, -0.829289),
-                (0, 0, -0.9),
-                (0.0707107, 0, -0.829289),
-                (0.092388, 0, -0.861732),
-                (0.1, 0, -0.9),
-                (0.092388, 0, -0.938268),
-                (0.0707107, 0, -0.970711),
-                (0, 0, -0.9),
-                (0.0707107, 0, -0.970711),
-                (0.0382684, 0, -0.992388),
-                (5.06639e-08, 0, -1),
-                (-0.0382683, 0, -0.992388),
-                (-0.0707107, 0, -0.970711),
-                (0, 0, -0.9),
-                (-0.0707107, 0, -0.970711),
-                (-0.0923879, 0, -0.938268),
-                (-0.1, 0, -0.9),
-                (-0.092388, 0, -0.861732),
-                (-0.0707107, 0, -0.829289),
-                (0, 0, -0.9),
-                (-0.0707107, 0, -0.829289),
-                (-0.0382684, 0, -0.807612),
-                (-1.49012e-08, 0, -0.8),
-            ],
-            knot=[i for i in range(25 + 1)],
-        )
-        # renamer.normalize_shape_name(node_name)
-        dcc.node.normalize_shape_name(node_name)
-        return node_name
-
-    @classmethod
-    def widget(cls, icon: str = '') -> QStandardItem:
-        return super().widget('rigging/a_tag.png')
-
-
-class LineArrow1(Controller):
-    def create_shape(self, node_name: str) -> str:
-        node_name = cmds.curve(
-            name=node_name,
-            degree=1,
-            point=[
-                (-0.6, 0, 0),
-                (0, 0, -1),
-                (0.6, 0, 0),
-                (0, 0, -1),
-                (0, 0, 1),
-            ],
-            knot=[0, 1, 2, 3, 4],
-        )
-        # renamer.normalize_shape_name(node_name)
-        dcc.node.normalize_shape_name(node_name)
-        return node_name
-
-    @classmethod
-    def widget(cls, icon: str = '') -> QStandardItem:
-        return super().widget('rigging/a_line_arrow1.png')
-
-
-class LineArrow2(Controller):
-    def create_shape(self, node_name: str) -> str:
-        node_name = cmds.curve(
-            name=node_name,
-            degree=1,
-            point=[
-                (-0.3, 0, -0.5),
-                (0, 0, -1),
-                (0.3, 0, -0.5),
-                (0, 0, -1),
-                (0, 0, 1),
-                (0.3, 0, 0.5),
-                (0, 0, 1),
-                (-0.3, 0, 0.5),
-            ],
-            knot=[i for i in range(7 + 1)],
-        )
-        # renamer.normalize_shape_name(node_name)
-        dcc.node.normalize_shape_name(node_name)
-        return node_name
-
-    @classmethod
-    def widget(cls, icon: str = '') -> QStandardItem:
-        return super().widget('rigging/a_line_arrow2.png')
-
-
-class LineArrow3(Controller):
-    def create_shape(self, node_name: str) -> str:
-        node_name = cmds.curve(
-            name=node_name,
-            degree=1,
-            point=[
-                (-0.285714, 0, -0.642857),
-                (0, 0, -1),
-                (0.285714, 0, -0.642857),
-                (0, 0, -1),
-                (0, 0, 0),
-                (1, 0, 0),
-                (0.642857, 0, -0.285714),
-                (1, 0, 0),
-                (0.642857, 0, 0.285714),
-                (1, 0, 0),
-                (0, 0, 0),
-                (0, 0, 1),
-                (0.285714, 0, 0.642857),
-                (0, 0, 1),
-                (-0.285714, 0, 0.642857),
-                (0, 0, 1),
-                (0, 0, 0),
-                (-1, 0, 0),
-                (-0.642857, 0, 0.285714),
-                (-1, 0, 0),
-                (-0.642857, 0, -0.285714),
-            ],
-            knot=[i for i in range(20 + 1)],
-        )
-        # renamer.normalize_shape_name(node_name)
-        dcc.node.normalize_shape_name(node_name)
-        return node_name
-
-    @classmethod
-    def widget(cls, icon: str = '') -> QStandardItem:
-        return super().widget('rigging/a_line_arrow3.png')
-
-
-class LineArrow4(Controller):
-    def create_shape(self, node_name: str) -> str:
-        node_name = cmds.curve(
-            name=node_name,
-            degree=1,
-            point=[
-                (0.203868, 0, -0.984998),
-                (0.763255, 0, -1),
-                (0.513251, 0, -0.499364),
-                (0.763255, 0, -1),
-                (0.35856, 0, -0.742181),
-                (0.281085, 0, -0.678599),
-                (0.161736, 0, -0.533172),
-                (0.0730518, 0, -0.367256),
-                (0.0184404, 0, -0.187226),
-                (0, 0, 0),
-            ],
-            knot=[i for i in range(9 + 1)],
-        )
-        # renamer.normalize_shape_name(node_name)
-        dcc.node.normalize_shape_name(node_name)
-        return node_name
-
-    @classmethod
-    def widget(cls, icon: str = '') -> QStandardItem:
-        return super().widget('rigging/a_line_arrow4.png')
-
-
-class LineArrow5(Controller):
-    def create_shape(self, node_name: str) -> str:
-        node_name = cmds.curve(
-            name=node_name,
-            degree=1,
-            point=[
-                (0.203868, 0, -0.984998),
-                (0.763255, 0, -1),
-                (0.513251, 0, -0.499364),
-                (0.763255, 0, -1),
-                (0.35856, 0, -0.742181),
-                (0.281085, 0, -0.678599),
-                (0.161736, 0, -0.533172),
-                (0.0730518, 0, -0.367256),
-                (0.0184404, 0, -0.187226),
-                (0, 0, 0),
-                (0.0184404, 0, 0.187226),
-                (0.0730518, 0, 0.367256),
-                (0.161736, 0, 0.533172),
-                (0.281085, 0, 0.678599),
-                (0.35856, 0, 0.742181),
-                (0.763255, 0, 1),
-                (0.513251, 0, 0.499364),
-                (0.763255, 0, 1),
-                (0.203868, 0, 0.984998),
-            ],
-            knot=[i for i in range(18 + 1)],
-        )
-        # renamer.normalize_shape_name(node_name)
-        dcc.node.normalize_shape_name(node_name)
-        return node_name
-
-    @classmethod
-    def widget(cls, icon: str = '') -> QStandardItem:
-        return super().widget('rigging/a_line_arrow5.png')
-
-
-class ModifyCvCurveOption(QWidget):
-    '''Modify Cv Curve Option'''
+    mirror_across: framework.Variant[int] = framework.Variant(1)
+    mirror_search: framework.Variant[str] = framework.Variant("_L_")
+    mirror_replace: framework.Variant[str] = framework.Variant("_R_")
+
+
+class ShapeListWidget(QtWidgets.QWidget):
+    """Widget for browsing, filtering, and managing controller shape presets.
+
+    Attributes:
+        save_preset_requested (QtCore.Signal): Emitted when the user requests
+            saving the currently selected curve as a new preset.
+        toggle_favorite_requested (QtCore.Signal): Emitted with the preset ID
+            when the user toggles favorite status.
+        rename_preset_requested (QtCore.Signal): Emitted with the preset ID
+            when the user requests renaming a user preset.
+        overwrite_preset_requested (QtCore.Signal): Emitted with the preset ID
+            when the user requests overwriting a user preset.
+        delete_preset_requested (QtCore.Signal): Emitted with the preset ID
+            when the user requests deleting a user preset.
+    """
+
+    save_preset_requested: QtCore.Signal = QtCore.Signal()
+    toggle_favorite_requested: QtCore.Signal = QtCore.Signal(str)
+    rename_preset_requested: QtCore.Signal = QtCore.Signal(str)
+    overwrite_preset_requested: QtCore.Signal = QtCore.Signal(str)
+    delete_preset_requested: QtCore.Signal = QtCore.Signal(str)
 
     def __init__(
         self,
-        parent: QWidget | None = None,
-        flag: Qt.WindowFlags = Qt.WindowFlags(),
+        parent: QtWidgets.QWidget | None = None,
+        flag: QtCore.Qt.WindowType = QtCore.Qt.WindowType.Widget,
     ) -> None:
-        '''Initialize widget.'''
+        """Initializes the shape preset list widget.
+
+        Args:
+            parent (QtWidgets.QWidget | None, optional): The parent widget.
+                Defaults to None.
+            flag (QtCore.Qt.WindowType, optional): The Qt window flags.
+                Defaults to Widget.
+        """
         super().__init__(parent, flag)
-        main_layout = QVBoxLayout(self)
+        self.__presets: dict[str, dcc.curve.CurvePreset] = {}
 
-        line_width_form = widgets.QFormLayout(self)
-        main_layout.addLayout(line_width_form)
+        layout: QtWidgets.QVBoxLayout = QtWidgets.QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(4)
 
-        line_width_layout = QHBoxLayout(self)
+        toolbar: QtWidgets.QHBoxLayout = QtWidgets.QHBoxLayout()
+        toolbar.setContentsMargins(0, 0, 0, 0)
+        toolbar.setSpacing(4)
+        layout.addLayout(toolbar)
 
-        self.__line_width = QDoubleSpinBox(self)
-        self.__line_width.setRange(-9999, 9999)
-        self.__line_width.setDecimals(2)
-        self.__line_width.setButtonSymbols(QDoubleSpinBox.NoButtons)
-        self.__line_width.setMinimumWidth(80)
-        line_width_layout.addWidget(self.__line_width)
+        self.__source_filter: QtWidgets.QComboBox = QtWidgets.QComboBox(self)
+        self.__source_filter.addItems(SOURCE_FILTERS)
+        self.__source_filter.setMinimumWidth(72)
+        self.__source_filter.currentIndexChanged.connect(self._apply_filter)
+        toolbar.addWidget(self.__source_filter)
 
-        button = QPushButton('Apply', self)
-        button.clicked.connect(self.apply_line_width)
-        main_layout.addWidget(button)
+        self.__search: QtWidgets.QLineEdit = QtWidgets.QLineEdit(self)
+        self.__search.setPlaceholderText("Search...")
+        self.__search.setClearButtonEnabled(True)
+        self.__search.textChanged.connect(self._apply_filter)
+        toolbar.addWidget(self.__search, 1)
 
-        line_width_form.addRow(
-            widgets.FormLabel('Line Width'), line_width_layout
+        self.__favorite_filter: QtWidgets.QPushButton = QtWidgets.QPushButton(
+            "★", self
         )
+        self.__favorite_filter.setCheckable(True)
+        self.__favorite_filter.setFixedWidth(26)
+        self.__favorite_filter.setToolTip("Show Favorites Only")
+        self.__favorite_filter.toggled.connect(self._apply_filter)
+        toolbar.addWidget(self.__favorite_filter)
+
+        save_button: QtWidgets.QPushButton = QtWidgets.QPushButton("+", self)
+        save_button.setFixedWidth(26)
+        save_button.setToolTip("Save Selected Curve as Preset")
+        save_button.clicked.connect(self.save_preset_requested.emit)
+        toolbar.addWidget(save_button)
+
+        self.__model: QtGui.QStandardItemModel = QtGui.QStandardItemModel(self)
+        self.__view: QtWidgets.QListView = QtWidgets.QListView(self)
+        self.__view.setGridSize(GRID_SIZE)
+        self.__view.setIconSize(ICON_SIZE)
+        self.__view.setViewMode(QtWidgets.QListView.ViewMode.IconMode)
+        self.__view.setResizeMode(QtWidgets.QListView.ResizeMode.Adjust)
+        self.__view.setMovement(QtWidgets.QListView.Movement.Static)
+        self.__view.setFocusPolicy(QtCore.Qt.FocusPolicy.NoFocus)
+        self.__view.setMinimumHeight(130)
+        self.__view.setContextMenuPolicy(
+            QtCore.Qt.ContextMenuPolicy.CustomContextMenu
+        )
+        self.__view.customContextMenuRequested.connect(self._show_context_menu)
+        self.__view.setStyleSheet(
+            "QListView::item:selected { background-color: #5285a6; }"
+        )
+        self.__view.setModel(self.__model)
+        layout.addWidget(self.__view)
+
+    def _apply_filter(self) -> None:
+        """Filters visible preset items by source, keyword, and favorites."""
+        source_mode: int = self.__source_filter.currentIndex()
+        keyword: str = self.__search.text().strip().lower()
+        favorites_only: bool = self.__favorite_filter.isChecked()
+
+        for row in range(self.__model.rowCount()):
+            item: QtGui.QStandardItem | None = self.__model.item(row)
+            if item is None:
+                continue
+
+            name: str = str(item.data(ROLE_PRESET_NAME) or "")
+            is_user: bool = bool(item.data(ROLE_PRESET_IS_USER))
+            is_favorite: bool = bool(item.data(ROLE_PRESET_IS_FAVORITE))
+
+            matches_source: bool = (
+                source_mode == FILTER_ALL
+                or (source_mode == FILTER_SYSTEM and not is_user)
+                or (source_mode == FILTER_USER and is_user)
+            )
+            matches_keyword: bool = not keyword or keyword in name.lower()
+            matches_favorite: bool = not favorites_only or is_favorite
+
+            visible: bool = (
+                matches_source and matches_keyword and matches_favorite
+            )
+            self.__view.setRowHidden(row, not visible)
+
+    def _show_context_menu(self, pos: QtCore.QPoint) -> None:
+        """Displays a context menu for the preset item under the cursor.
+
+        Args:
+            pos (QtCore.QPoint): Cursor position in viewport coordinates.
+        """
+        index: QtCore.QModelIndex = self.__view.indexAt(pos)
+        if not index.isValid():
+            return
+
+        item: QtGui.QStandardItem | None = self.__model.itemFromIndex(index)
+        if item is None:
+            return
+
+        preset_id: str = str(item.data(ROLE_PRESET_ID) or "")
+        if not preset_id:
+            return
+
+        is_user: bool = bool(item.data(ROLE_PRESET_IS_USER))
+        is_favorite: bool = bool(item.data(ROLE_PRESET_IS_FAVORITE))
+
+        menu: QtWidgets.QMenu = QtWidgets.QMenu(self)
+        fav_label: str = (
+            "Remove from Favorites" if is_favorite else "Add to Favorites"
+        )
+        fav_action = menu.addAction(fav_label)
+        fav_action.triggered.connect(
+            partial(self.toggle_favorite_requested.emit, preset_id)
+        )
+
+        if is_user:
+            menu.addSeparator()
+            rename_action = menu.addAction("Rename...")
+            rename_action.triggered.connect(
+                partial(self.rename_preset_requested.emit, preset_id)
+            )
+            overwrite_action = menu.addAction("Overwrite with Selected")
+            overwrite_action.triggered.connect(
+                partial(self.overwrite_preset_requested.emit, preset_id)
+            )
+            delete_action = menu.addAction("Delete")
+            delete_action.triggered.connect(
+                partial(self.delete_preset_requested.emit, preset_id)
+            )
+
+        viewport: QtWidgets.QWidget | None = self.__view.viewport()
+        if viewport is not None:
+            menu.exec_(viewport.mapToGlobal(pos))
+
+    def reload_presets(self, favorites: list[str] | None = None) -> None:
+        """Reloads built-in and user curve presets into the list view.
+
+        Favorites are pinned to the front while preserving System-before-User
+        alphabetical order within each group.
+
+        Args:
+            favorites (list[str] | None, optional): List of favorited preset
+                IDs. Defaults to None.
+        """
+        previous_id: str = self.selected_shape()
+        fav_set: set[str] = set(favorites or [])
+
+        loaded: list[dcc.curve.CurvePreset] = dcc.curve.list_curve_presets(
+            system_dir=SYSTEM_PRESET_DIR,
+            user_dir=USER_PRESET_DIR,
+        )
+        loaded.sort(
+            key=lambda p: (
+                0 if p.preset_id in fav_set else 1,
+                1 if p.is_user else 0,
+                p.name.lower(),
+            )
+        )
+
+        self.__presets.clear()
+        self.__model.clear()
+
+        for preset in loaded:
+            is_fav: bool = preset.preset_id in fav_set
+            self.__presets[preset.preset_id] = preset
+
+            item: QtGui.QStandardItem = QtGui.QStandardItem()
+            item.setEditable(False)
+            item.setIcon(_build_preset_icon(preset, is_fav))
+            source_label: str = "User" if preset.is_user else "System"
+            item.setToolTip(f"{preset.name} [{source_label}]")
+            item.setData(preset.preset_id, ROLE_PRESET_ID)
+            item.setData(preset.name, ROLE_PRESET_NAME)
+            item.setData(preset.is_user, ROLE_PRESET_IS_USER)
+            item.setData(is_fav, ROLE_PRESET_IS_FAVORITE)
+            self.__model.appendRow(item)
+
+        self._apply_filter()
+
+        if previous_id and previous_id in self.__presets:
+            self.set_selected_shape(previous_id)
+        elif self.__model.rowCount() > 0:
+            first_item: QtGui.QStandardItem | None = self.__model.item(0)
+            if first_item is not None:
+                self.set_selected_shape(
+                    str(first_item.data(ROLE_PRESET_ID) or "")
+                )
+
+    def preset_by_id(self, preset_id: str) -> dcc.curve.CurvePreset | None:
+        """Returns preset metadata matching the specified identifier.
+
+        Args:
+            preset_id (str): The scoped preset identifier.
+
+        Returns:
+            dcc.curve.CurvePreset | None: The matching preset, or None if not
+                found.
+        """
+        return self.__presets.get(preset_id)
+
+    def selected_preset(self) -> dcc.curve.CurvePreset | None:
+        """Returns preset metadata for the currently selected item.
+
+        Returns:
+            dcc.curve.CurvePreset | None: The selected preset, or None if none
+                is selected.
+        """
+        return self.__presets.get(self.selected_shape())
+
+    def source_filter(self) -> int:
+        """Returns the active source filter index.
+
+        Returns:
+            int: The source filter index (0: All, 1: System, 2: User).
+        """
+        return self.__source_filter.currentIndex()
+
+    def set_source_filter(self, value: int) -> None:
+        """Sets the active source filter index.
+
+        Args:
+            value (int): The source filter index to select.
+        """
+        if 0 <= value < self.__source_filter.count():
+            self.__source_filter.setCurrentIndex(value)
+
+    def is_favorites_only(self) -> bool:
+        """Returns whether the favorites-only filter toggle is active.
+
+        Returns:
+            bool: True if showing favorites only, False otherwise.
+        """
+        return self.__favorite_filter.isChecked()
+
+    def set_favorites_only(self, value: bool) -> None:
+        """Sets the favorites-only filter toggle state.
+
+        Args:
+            value (bool): True to show favorites only, False to show all.
+        """
+        self.__favorite_filter.setChecked(value)
+
+    def selected_shape(self) -> str:
+        """Returns the currently selected shape preset identifier.
+
+        Returns:
+            str: The selected preset ID, or an empty string if none is
+                selected.
+        """
+        selection_model: QtCore.QItemSelectionModel | None = (
+            self.__view.selectionModel()
+        )
+        if selection_model is None:
+            return ""
+
+        indexes: list[QtCore.QModelIndex] = selection_model.selectedIndexes()
+        if not indexes:
+            return ""
+
+        item: QtGui.QStandardItem | None = self.__model.itemFromIndex(
+            indexes[0]
+        )
+        if item is None:
+            return ""
+
+        data: object = item.data(ROLE_PRESET_ID)
+        return str(data) if data else ""
+
+    def set_selected_shape(self, preset_id: str) -> None:
+        """Selects the item matching the specified shape preset identifier.
+
+        Args:
+            preset_id (str): The scoped preset identifier to select.
+        """
+        selection_model: QtCore.QItemSelectionModel | None = (
+            self.__view.selectionModel()
+        )
+        if selection_model is None:
+            return
+
+        if not preset_id or self.__model.rowCount() == 0:
+            selection_model.clearSelection()
+            return
+
+        for row in range(self.__model.rowCount()):
+            item: QtGui.QStandardItem | None = self.__model.item(row)
+            if item is None:
+                continue
+
+            if item.data(ROLE_PRESET_ID) == preset_id:
+                index: QtCore.QModelIndex = self.__model.indexFromItem(item)
+                selection_model.setCurrentIndex(
+                    index,
+                    QtCore.QItemSelectionModel.SelectionFlag.ClearAndSelect,
+                )
+                return
+
+
+class CreateControllerWidget(QtWidgets.QWidget):
+    """Widget providing shape selection and options for creating controllers.
+
+    Attributes:
+        create_requested (QtCore.Signal): Emitted when the create button is
+            clicked.
+        replace_shape_requested (QtCore.Signal): Emitted when the replace shape
+            button is clicked.
+    """
+
+    create_requested: QtCore.Signal = QtCore.Signal()
+    replace_shape_requested: QtCore.Signal = QtCore.Signal()
+
+    def __init__(
+        self,
+        parent: QtWidgets.QWidget | None = None,
+        flag: QtCore.Qt.WindowType = QtCore.Qt.WindowType.Widget,
+    ) -> None:
+        """Initializes the create controller widget.
+
+        Args:
+            parent (QtWidgets.QWidget | None, optional): The parent widget.
+                Defaults to None.
+            flag (QtCore.Qt.WindowType, optional): The Qt window flags.
+                Defaults to Widget.
+        """
+        super().__init__(parent, flag)
+
+        main_layout: QtWidgets.QVBoxLayout = QtWidgets.QVBoxLayout(self)
+        main_layout.setContentsMargins(0, 0, 0, 0)
+
+        self.__shape_list: ShapeListWidget = ShapeListWidget(self)
+        main_layout.addWidget(self.__shape_list)
 
         main_layout.addWidget(widgets.HorizontalLine(self))
 
-        self.__color_option = drawing_color.MainWindow(self)
-        self.__color_option.menu_bar().hide()
-        main_layout.addWidget(self.__color_option)
+        form_layout: widgets.FormLayout = widgets.FormLayout(self)
+        form_layout.setContentsMargins(0, 0, 0, 0)
+        main_layout.addLayout(form_layout)
 
-    def line_width(self) -> QSpinBox:
-        '''return line width widget.'''
-        return self.__line_width
+        self.__placement: QtWidgets.QComboBox = QtWidgets.QComboBox(self)
+        self.__placement.addItems(PLACEMENT_MODES)
+        form_layout.addRow(widgets.FormLabel("Placement"), self.__placement)
 
-    def color_option(self) -> drawing_color.MainWindow:
-        '''Return drawing color widget.'''
-        return self.__color_option
+        self.__orientation: QtWidgets.QComboBox = QtWidgets.QComboBox(self)
+        self.__orientation.addItems(ORIENTATION_MODES)
+        form_layout.addRow(widgets.FormLabel("Orientation"), self.__orientation)
 
-    @widgets.undo
-    def apply_line_width(self) -> None:
-        ''''''
-        selection: list[str] = cmds.ls(selection=True)
-        for node in selection:
-            shapes: list[str] = (
-                cmds.listRelatives(node, shapes=True, path=True) or []
-            )
-            if not shapes:
-                continue
-            for shape in shapes:
-                if not cmds.objExists(f'{shape}.lineWidth'):
-                    continue
-
-                cmds.setAttr(f'{shape}.lineWidth', self.__line_width.value())
-
-
-class ControllerOption(QWidget):
-    '''Controller Option'''
-
-    def __init__(
-        self,
-        parent: QWidget | None = None,
-        flag: Qt.WindowFlags = Qt.WindowFlags(),
-    ) -> None:
-        '''Initialize widget.'''
-        super().__init__(parent, flag)
-        self.__main_layout = widgets.FormLayout(self)
-
-        self.__view = QListView(self)
-        self.__view.setGridSize(QSize(32, 32))
-        self.__view.setIconSize(QSize(32, 32))
-        self.__view.setViewMode(QListView.IconMode)
-        self.__view.setResizeMode(QListView.Adjust)
-        self.__view.setMovement(QListView.Static)
-        self.__view.setStyleSheet(
-            'QListView::item:selected { background-color: #5285a6; }'
-        )
-        self.__view.setFocusPolicy(Qt.NoFocus)
-        self.__main_layout.addRow(self.__view)
-
-        model = QStandardItemModel()
-        model.appendRow(Circle.widget())
-        model.appendRow(Square.widget())
-        model.appendRow(Triangle.widget())
-        model.appendRow(Cross.widget())
-        model.appendRow(Arrow1.widget())
-        model.appendRow(Arrow2.widget())
-        model.appendRow(Arrow3.widget())
-        model.appendRow(Arrow4.widget())
-        model.appendRow(Arrow5.widget())
-        model.appendRow(Arch.widget())
-        model.appendRow(Ellipse.widget())
-        model.appendRow(Star.widget())
-        model.appendRow(VectorCircle.widget())
-        model.appendRow(Gear.widget())
-        model.appendRow(Cube.widget())
-        model.appendRow(Sphere.widget())
-        model.appendRow(Pyramid.widget())
-        model.appendRow(TriPyramid.widget())
-        model.appendRow(Octahedron.widget())
-        model.appendRow(Cylinder.widget())
-        model.appendRow(Locator.widget())
-        model.appendRow(Root.widget())
-        model.appendRow(Manipulator.widget())
-        model.appendRow(Tag.widget())
-        model.appendRow(LineArrow1.widget())
-        model.appendRow(LineArrow2.widget())
-        model.appendRow(LineArrow3.widget())
-        model.appendRow(LineArrow4.widget())
-        model.appendRow(LineArrow5.widget())
-        self.__view.setModel(model)
-
-        name_layout = QHBoxLayout(self)
-        name_layout.setContentsMargins(0, 0, 0, 0)
-        name_layout.setSpacing(0)
-
-        self.__prefix = QLineEdit(self)
-        name_layout.addWidget(self.__prefix)
-        name_layout.addWidget(QLabel(' _ ', self))
-
-        self.__name = QLineEdit(self)
-        name_layout.addWidget(self.__name)
-        name_layout.addWidget(QLabel(' _ ', self))
-
-        self.__suffix = QLineEdit(self)
-        name_layout.addWidget(self.__suffix)
-        self.__main_layout.addRow(widgets.FormLabel('Name'), name_layout)
-
-        self.__radius = QDoubleSpinBox(self)
-        self.__radius.setRange(0, 9999)
+        self.__radius: QtWidgets.QDoubleSpinBox = QtWidgets.QDoubleSpinBox(self)
+        self.__radius.setRange(0.01, 1000.0)
+        self.__radius.setSingleStep(0.1)
         self.__radius.setDecimals(2)
-        self.__radius.setButtonSymbols(QDoubleSpinBox.NoButtons)
         self.__radius.setMinimumWidth(80)
-        self.__main_layout.addRow(widgets.FormLabel('Radius'), self.__radius)
+        form_layout.addRow(widgets.FormLabel("Radius"), self.__radius)
 
-        self.__main_layout.addRow(widgets.HorizontalLine(self))
-
-        self.__enable_line_width = QCheckBox('Enable Line Width', self)
-        self.__enable_line_width.stateChanged.connect(self.update_ui)
-        self.__main_layout.addRow('', self.__enable_line_width)
-
-        self.__line_width = QDoubleSpinBox(self)
-        self.__line_width.setRange(0, 9999)
-        self.__line_width.setDecimals(2)
-        self.__line_width.setButtonSymbols(QDoubleSpinBox.NoButtons)
-        self.__line_width.setMinimumWidth(80)
-        self.__main_layout.addRow(
-            widgets.FormLabel('Line Width'), self.__line_width
-        )
-        self.__line_width_index = self.__main_layout.row_id()
-
-        self.__enable_line_color = QCheckBox('Enable Line Color', self)
-        self.__enable_line_color.stateChanged.connect(self.update_ui)
-        self.__main_layout.addRow('', self.__enable_line_color)
-
-        self.__line_color = widgets.ColorSelectButton(self)
-        self.__line_color.setFixedSize(QSize(68, 13))
-        self.__main_layout.addRow(
-            widgets.FormLabel('Line Color'), self.__line_color
-        )
-        self.__line_color_index = self.__main_layout.row_id()
-
-        self.__main_layout.addRow(widgets.HorizontalLine(self))
-
-        self.__offset_number = QSpinBox(self)
-        self.__offset_number.setRange(0, 9999)
-        self.__offset_number.setButtonSymbols(QSpinBox.NoButtons)
-        self.__offset_number.setMinimumWidth(80)
-        self.__main_layout.addRow(
-            widgets.FormLabel('Offset Null'), self.__offset_number
+        self.__offset_count: QtWidgets.QSpinBox = QtWidgets.QSpinBox(self)
+        self.__offset_count.setRange(0, 100)
+        self.__offset_count.setMinimumWidth(80)
+        form_layout.addRow(
+            widgets.FormLabel("Offset Null"), self.__offset_count
         )
 
-        button = QPushButton('Create Controller', self)
-        button.clicked.connect(self.apply)
-        self.__main_layout.addRow(button)
+        button_layout: QtWidgets.QHBoxLayout = QtWidgets.QHBoxLayout()
+        button_layout.setContentsMargins(0, 0, 0, 0)
+        main_layout.addLayout(button_layout)
 
-    def update_ui(self) -> None:
-        '''Update UI.'''
-        self.__main_layout.set_row_enabled(
-            self.__line_width_index, self.__enable_line_width.isChecked()
+        create_button: QtWidgets.QPushButton = QtWidgets.QPushButton(
+            "Create Controller", self
         )
-        self.__main_layout.set_row_enabled(
-            self.__line_color_index, self.__enable_line_color.isChecked()
+        create_button.clicked.connect(self.create_requested.emit)
+        button_layout.addWidget(create_button)
+
+        replace_button: QtWidgets.QPushButton = QtWidgets.QPushButton(
+            "Replace Shape", self
         )
+        replace_button.clicked.connect(self.replace_shape_requested.emit)
+        button_layout.addWidget(replace_button)
 
-    def view(self) -> QListView:
-        '''return view widget.'''
-        return self.__view
+    def shape_list(self) -> ShapeListWidget:
+        """Returns the shape preset list widget.
 
-    def prefix(self) -> QLineEdit:
-        '''Return prefix widget.'''
-        return self.__prefix
+        Returns:
+            ShapeListWidget: The shape preset list widget.
+        """
+        return self.__shape_list
 
-    def name(self) -> QLineEdit:
-        '''Return name widget.'''
-        return self.__name
+    def shape(self) -> str:
+        """Returns the selected shape preset identifier.
 
-    def suffix(self) -> QLineEdit:
-        '''Return suffix widget.'''
-        return self.__suffix
+        Returns:
+            str: The selected preset ID.
+        """
+        return self.__shape_list.selected_shape()
 
-    def radius(self) -> QDoubleSpinBox:
-        '''Return radius widget.'''
-        return self.__radius
+    def set_shape(self, value: str) -> None:
+        """Sets the selected shape preset identifier.
 
-    def enable_line_width(self) -> QCheckBox:
-        '''Return enable line width widget.'''
-        return self.__enable_line_width
+        Args:
+            value (str): The scoped preset ID to select.
+        """
+        self.__shape_list.set_selected_shape(value)
 
-    def line_width(self) -> QDoubleSpinBox:
-        '''Return line width widget.'''
-        return self.__line_width
+    def placement(self) -> int:
+        """Returns the selected placement mode index.
 
-    def enable_line_color(self) -> QCheckBox:
-        '''Return enable line color widget.'''
-        return self.__enable_line_color
+        Returns:
+            int: The placement mode index (0: Center, 1: Each).
+        """
+        return self.__placement.currentIndex()
 
-    def line_color(self) -> widgets.ColorSelectButton:
-        '''return line color widget.'''
-        return self.__line_color
+    def set_placement(self, value: int) -> None:
+        """Sets the placement mode index.
 
-    def offset_number(self) -> QSpinBox:
-        '''Return offset number widget.'''
-        return self.__offset_number
+        Args:
+            value (int): The placement mode index to select.
+        """
+        self.__placement.setCurrentIndex(value)
 
-    @widgets.undo
-    def apply(self) -> None:
-        '''Apply'''
-        indexes = self.__view.selectionModel().selectedIndexes()
-        if not indexes:
-            _logger.error('Select shape style from lsit.')
-            return
+    def orientation(self) -> int:
+        """Returns the selected orientation mode index.
 
-        model = self.__view.model()
-        creator = model.itemFromIndex(indexes[0]).data()
-        creator.create(
-            self.__prefix.text(),
-            self.__name.text(),
-            self.__suffix.text(),
-            self.__radius.value(),
-            (
-                self.__line_width.value()
-                if self.__enable_line_width.isChecked()
-                else None
-            ),
-            (
-                self.__line_color.color()
-                if self.__enable_line_color.isChecked()
-                else None
-            ),
-            self.__offset_number.value(),
-        )
+        Returns:
+            int: The orientation mode index (0: World, 1: Target).
+        """
+        return self.__orientation.currentIndex()
+
+    def set_orientation(self, value: int) -> None:
+        """Sets the orientation mode index.
+
+        Args:
+            value (int): The orientation mode index to select.
+        """
+        self.__orientation.setCurrentIndex(value)
+
+    def radius(self) -> float:
+        """Returns the controller radius scale factor.
+
+        Returns:
+            float: The uniform CV scale factor.
+        """
+        return self.__radius.value()
+
+    def set_radius(self, value: float) -> None:
+        """Sets the controller radius scale factor.
+
+        Args:
+            value (float): The uniform CV scale factor to set.
+        """
+        self.__radius.setValue(value)
+
+    def offset_count(self) -> int:
+        """Returns the number of offset null transforms to create.
+
+        Returns:
+            int: The offset null count.
+        """
+        return self.__offset_count.value()
+
+    def set_offset_count(self, value: int) -> None:
+        """Sets the number of offset null transforms to create.
+
+        Args:
+            value (int): The offset null count to set.
+        """
+        self.__offset_count.setValue(value)
 
 
-class MainWindow(widgets.ToolWidget):
-    '''Tool main window'''
+class TransformShapeWidget(QtWidgets.QWidget):
+    """Widget for scaling and rotating controller curve CVs in local space.
+
+    Attributes:
+        scale_requested (QtCore.Signal): Emitted when the scale button is
+            clicked.
+        rotate_requested (QtCore.Signal): Emitted with (rx, ry, rz) degrees
+            when a 90-degree rotation button is clicked.
+    """
+
+    scale_requested: QtCore.Signal = QtCore.Signal()
+    rotate_requested: QtCore.Signal = QtCore.Signal(float, float, float)
 
     def __init__(
         self,
-        parent: QWidget | None = None,
-        flag: Qt.WindowFlags = Qt.WindowFlags(),
-        unique_id: str = '',
+        parent: QtWidgets.QWidget | None = None,
+        flag: QtCore.Qt.WindowType = QtCore.Qt.WindowType.Widget,
     ) -> None:
-        '''Initialize widget.'''
-        super().__init__(parent, flag, unique_id)
-        self.setWindowTitle(__product__)
-        self.resize(400, 200)
+        """Initializes the transform shape widget.
 
-        option_widget: QWidget = self.option_widget()
-        main_layout = QGridLayout(option_widget)
+        Args:
+            parent (QtWidgets.QWidget | None, optional): The parent widget.
+                Defaults to None.
+            flag (QtCore.Qt.WindowType, optional): The Qt window flags.
+                Defaults to Widget.
+        """
+        super().__init__(parent, flag)
+
+        main_layout: QtWidgets.QVBoxLayout = QtWidgets.QVBoxLayout(self)
         main_layout.setContentsMargins(0, 0, 0, 0)
 
-        tab = QTabWidget(self)
-        main_layout.addWidget(tab, 0, 0)
+        form_layout: widgets.FormLayout = widgets.FormLayout(self)
+        form_layout.setContentsMargins(0, 0, 0, 0)
+        main_layout.addLayout(form_layout)
 
-        self.__controller_option = ControllerOption(self)
-        tab.addTab(self.__controller_option, 'Create')
+        scale_layout: QtWidgets.QHBoxLayout = QtWidgets.QHBoxLayout()
+        scale_layout.setContentsMargins(0, 0, 0, 0)
 
-        self.__color_option = ModifyCvCurveOption(self)
-        tab.addTab(self.__color_option, 'Modify CV Curve')
+        self.__scale: QtWidgets.QDoubleSpinBox = QtWidgets.QDoubleSpinBox(self)
+        self.__scale.setRange(0.01, 100.0)
+        self.__scale.setSingleStep(0.1)
+        self.__scale.setDecimals(2)
+        self.__scale.setMinimumWidth(70)
+        scale_layout.addWidget(self.__scale)
 
-        temp_widget = QWidget(self)
-        temp_layout = QVBoxLayout(temp_widget)
-        self.__outliner_option = outliner_color.MainWindow(self)
-        self.__outliner_option.menu_bar().hide()
-        temp_layout.addWidget(self.__outliner_option)
-        temp_layout.addStretch(True)
-
-        tab.addTab(temp_widget, 'Outliner')
-
-    # override
-    def load_settings(self) -> None:
-        '''Load ui settings from file.[override]'''
-        settings: Settings = Settings.instance(__name__, True)
-        self.restoreGeometry(widgets.to_qt(settings.window_geo.value()))
-        view = self.__controller_option.view()
-        view.selectionModel().setCurrentIndex(
-            view.model().index(settings.shape.value(), 0),
-            QItemSelectionModel.Select,
+        scale_button: QtWidgets.QPushButton = QtWidgets.QPushButton(
+            "Scale CVs", self
         )
-        self.__controller_option.prefix().setText(settings.prefix.value())
-        self.__controller_option.name().setText(settings.name.value())
-        self.__controller_option.suffix().setText(settings.suffix.value())
-        self.__controller_option.radius().setValue(settings.radius.value())
-        self.__controller_option.enable_line_width().setChecked(
-            settings.enable_line_width.value()
-        )
-        self.__controller_option.line_width().setValue(
-            settings.line_width.value()
-        )
-        self.__controller_option.enable_line_color().setChecked(
-            settings.enable_line_color.value()
-        )
-        self.__controller_option.line_color().set_color(
-            *settings.line_color.value()
-        )
-        self.__controller_option.offset_number().setValue(
-            settings.offset_number.value()
-        )
-        self.__controller_option.update_ui()
+        scale_button.clicked.connect(self.scale_requested.emit)
+        scale_layout.addWidget(scale_button)
 
-        self.__color_option.color_option().load_settings()
-        self.__color_option.line_width().setValue(settings.line_width.value())
+        form_layout.addRow(widgets.FormLabel("Scale"), scale_layout)
 
-        self.__outliner_option.load_settings()
+        rotate_layout: QtWidgets.QHBoxLayout = QtWidgets.QHBoxLayout()
+        rotate_layout.setContentsMargins(0, 0, 0, 0)
 
-    # override
-    def save_settings(self) -> None:
-        '''Save ui settings to file.[override]'''
-        settings: Settings = Settings.instance(__name__, True)
-        settings.window_geo.set_value(widgets.to_ascii(self.saveGeometry()))
+        for label, angles in (
+            ("X +90°", (90.0, 0.0, 0.0)),
+            ("Y +90°", (0.0, 90.0, 0.0)),
+            ("Z +90°", (0.0, 0.0, 90.0)),
+        ):
+            button: QtWidgets.QPushButton = QtWidgets.QPushButton(label, self)
+            button.clicked.connect(partial(self.rotate_requested.emit, *angles))
+            rotate_layout.addWidget(button)
 
-        view = self.__controller_option.view()
-        indexes = view.selectionModel().selectedIndexes()
-        if indexes:
-            settings.shape.set_value(indexes[0].row())
-        settings.prefix.set_value(self.__controller_option.prefix().text())
-        settings.name.set_value(self.__controller_option.name().text())
-        settings.suffix.set_value(self.__controller_option.suffix().text())
-        settings.radius.set_value(self.__controller_option.radius().value())
-        settings.enable_line_width.set_value(
-            self.__controller_option.enable_line_width().isChecked()
+        form_layout.addRow(widgets.FormLabel("Rotate"), rotate_layout)
+
+    def scale_factor(self) -> float:
+        """Returns the configured uniform CV scale factor.
+
+        Returns:
+            float: The scale multiplier value.
+        """
+        return self.__scale.value()
+
+    def set_scale_factor(self, value: float) -> None:
+        """Sets the uniform CV scale factor.
+
+        Args:
+            value (float): The scale multiplier value to set.
+        """
+        self.__scale.setValue(value)
+
+
+class LineWidthWidget(QtWidgets.QWidget):
+    """Widget for setting viewport line width on selected controller curves.
+
+    Attributes:
+        apply_requested (QtCore.Signal): Emitted when the apply button is
+            clicked.
+    """
+
+    apply_requested: QtCore.Signal = QtCore.Signal()
+
+    def __init__(
+        self,
+        parent: QtWidgets.QWidget | None = None,
+        flag: QtCore.Qt.WindowType = QtCore.Qt.WindowType.Widget,
+    ) -> None:
+        """Initializes the line width widget.
+
+        Args:
+            parent (QtWidgets.QWidget | None, optional): The parent widget.
+                Defaults to None.
+            flag (QtCore.Qt.WindowType, optional): The Qt window flags.
+                Defaults to Widget.
+        """
+        super().__init__(parent, flag)
+
+        main_layout: QtWidgets.QVBoxLayout = QtWidgets.QVBoxLayout(self)
+        main_layout.setContentsMargins(0, 0, 0, 0)
+
+        form_layout: widgets.FormLayout = widgets.FormLayout(self)
+        form_layout.setContentsMargins(0, 0, 0, 0)
+        main_layout.addLayout(form_layout)
+
+        self.__line_width: QtWidgets.QDoubleSpinBox = QtWidgets.QDoubleSpinBox(
+            self
         )
-        settings.line_width.set_value(
-            self.__controller_option.line_width().value()
-        )
-        settings.enable_line_color.set_value(
-            self.__controller_option.enable_line_color().isChecked()
-        )
-        settings.line_color.set_value(
-            self.__controller_option.line_color().color()
-        )
-        settings.offset_number.set_value(
-            self.__controller_option.offset_number().value()
-        )
-        settings.write()
+        self.__line_width.setRange(-1.0, 100.0)
+        self.__line_width.setSingleStep(0.5)
+        self.__line_width.setDecimals(2)
+        self.__line_width.setMinimumWidth(80)
+        form_layout.addRow(widgets.FormLabel("Line Width"), self.__line_width)
 
-        self.__color_option.color_option().save_settings()
-        self.__outliner_option.save_settings()
+        button: QtWidgets.QPushButton = QtWidgets.QPushButton(
+            "Set Line Width", self
+        )
+        button.clicked.connect(self.apply_requested.emit)
+        main_layout.addWidget(button)
 
-    # override
-    def reset_settings(self) -> None:
-        '''Reset ui settings.[override]'''
-        settings: Settings = Settings.instance(__name__, True)
-        settings.reset()
-        self.load_settings()
-        self.__color_option.color_option().reset_settings()
-        self.__outliner_option.reset_settings()
+    def line_width(self) -> float:
+        """Returns the configured viewport line width.
 
-    # override
-    def about(self) -> None:
-        '''Show a about dialog.[override]'''
-        widgets.AboutDialog.info(
-            self, __product__, __version__, __copyright__, __doc__
+        Returns:
+            float: The curve line width value.
+        """
+        return self.__line_width.value()
+
+    def set_line_width(self, value: float) -> None:
+        """Sets the viewport line width value.
+
+        Args:
+            value (float): The curve line width value to set.
+        """
+        self.__line_width.setValue(value)
+
+
+class WireframeColorWidget(QtWidgets.QWidget):
+    """Widget for applying or clearing RGB wireframe colors on controllers.
+
+    Attributes:
+        apply_requested (QtCore.Signal): Emitted when the set color button is
+            clicked.
+        clear_requested (QtCore.Signal): Emitted when the clear color button is
+            clicked.
+    """
+
+    apply_requested: QtCore.Signal = QtCore.Signal()
+    clear_requested: QtCore.Signal = QtCore.Signal()
+
+    def __init__(
+        self,
+        parent: QtWidgets.QWidget | None = None,
+        flag: QtCore.Qt.WindowType = QtCore.Qt.WindowType.Widget,
+    ) -> None:
+        """Initializes the wireframe color widget.
+
+        Args:
+            parent (QtWidgets.QWidget | None, optional): The parent widget.
+                Defaults to None.
+            flag (QtCore.Qt.WindowType, optional): The Qt window flags.
+                Defaults to Widget.
+        """
+        super().__init__(parent, flag)
+
+        main_layout: QtWidgets.QVBoxLayout = QtWidgets.QVBoxLayout(self)
+        main_layout.setContentsMargins(0, 0, 0, 0)
+
+        form_layout: widgets.FormLayout = widgets.FormLayout(self)
+        form_layout.setContentsMargins(0, 0, 0, 0)
+        main_layout.addLayout(form_layout)
+
+        self.__color: widgets.ColorSelectButton = widgets.ColorSelectButton(
+            self
+        )
+        self.__color.setFixedSize(COLOR_BUTTON_SIZE)
+        form_layout.addRow(widgets.FormLabel("Line Color"), self.__color)
+
+        button_layout: QtWidgets.QHBoxLayout = QtWidgets.QHBoxLayout()
+        button_layout.setContentsMargins(0, 0, 0, 0)
+        main_layout.addLayout(button_layout)
+
+        apply_button: QtWidgets.QPushButton = QtWidgets.QPushButton(
+            "Set Color", self
+        )
+        apply_button.clicked.connect(self.apply_requested.emit)
+        button_layout.addWidget(apply_button)
+
+        clear_button: QtWidgets.QPushButton = QtWidgets.QPushButton(
+            "Clear Color", self
+        )
+        clear_button.clicked.connect(self.clear_requested.emit)
+        button_layout.addWidget(clear_button)
+
+    def color(self) -> list[float]:
+        """Returns the configured RGB wireframe override color.
+
+        Returns:
+            list[float]: The RGB color values in [0.0, 1.0] range.
+        """
+        return list(self.__color.color())
+
+    def set_color(self, value: list[float]) -> None:
+        """Sets the RGB wireframe override color.
+
+        Args:
+            value (list[float]): The RGB color values in [0.0, 1.0] range.
+        """
+        self.__color.set_color(value)
+
+
+class MirrorControllerWidget(QtWidgets.QWidget):
+    """Widget for mirroring controller curve shapes across a world plane.
+
+    Attributes:
+        apply_requested (QtCore.Signal): Emitted when the mirror button is
+            clicked.
+    """
+
+    apply_requested: QtCore.Signal = QtCore.Signal()
+
+    def __init__(
+        self,
+        parent: QtWidgets.QWidget | None = None,
+        flag: QtCore.Qt.WindowType = QtCore.Qt.WindowType.Widget,
+    ) -> None:
+        """Initializes the mirror controller widget.
+
+        Args:
+            parent (QtWidgets.QWidget | None, optional): The parent widget.
+                Defaults to None.
+            flag (QtCore.Qt.WindowType, optional): The Qt window flags.
+                Defaults to Widget.
+        """
+        super().__init__(parent, flag)
+
+        main_layout: QtWidgets.QVBoxLayout = QtWidgets.QVBoxLayout(self)
+        main_layout.setContentsMargins(0, 0, 0, 0)
+
+        form_layout: widgets.FormLayout = widgets.FormLayout(self)
+        form_layout.setContentsMargins(0, 0, 0, 0)
+        main_layout.addLayout(form_layout)
+
+        self.__across: QtWidgets.QComboBox = QtWidgets.QComboBox(self)
+        self.__across.addItems(MIRROR_PLANES)
+        form_layout.addRow(widgets.FormLabel("Across"), self.__across)
+
+        self.__search: QtWidgets.QLineEdit = QtWidgets.QLineEdit(self)
+        form_layout.addRow(widgets.FormLabel("Search"), self.__search)
+
+        self.__replace: QtWidgets.QLineEdit = QtWidgets.QLineEdit(self)
+        form_layout.addRow(widgets.FormLabel("Replace"), self.__replace)
+
+        button: QtWidgets.QPushButton = QtWidgets.QPushButton(
+            "Mirror Shape", self
+        )
+        button.clicked.connect(self.apply_requested.emit)
+        main_layout.addWidget(button)
+
+    def across(self) -> int:
+        """Returns the selected mirror plane index.
+
+        Returns:
+            int: The mirror plane index (0: XY, 1: YZ, 2: XZ).
+        """
+        return self.__across.currentIndex()
+
+    def set_across(self, value: int) -> None:
+        """Sets the mirror plane index.
+
+        Args:
+            value (int): The mirror plane index to select.
+        """
+        self.__across.setCurrentIndex(value)
+
+    def search(self) -> str:
+        """Returns the search substring for resolving mirrored names.
+
+        Returns:
+            str: The search substring.
+        """
+        return self.__search.text()
+
+    def set_search(self, value: str) -> None:
+        """Sets the search substring for resolving mirrored names.
+
+        Args:
+            value (str): The search substring to set.
+        """
+        self.__search.setText(value)
+
+    def replace(self) -> str:
+        """Returns the replacement substring for resolving mirrored names.
+
+        Returns:
+            str: The replacement substring.
+        """
+        return self.__replace.text()
+
+    def set_replace(self, value: str) -> None:
+        """Sets the replacement substring for resolving mirrored names.
+
+        Args:
+            value (str): The replacement substring to set.
+        """
+        self.__replace.setText(value)
+
+
+class MainWindow(framework.ToolWindow[Settings]):
+    """Main window for the Create Controller tool."""
+
+    def __init__(
+        self,
+        parent: QtWidgets.QWidget | None = None,
+        flag: QtCore.Qt.WindowType = QtCore.Qt.WindowType.Window,
+        unique_id: str = "",
+    ) -> None:
+        """Initializes the main window.
+
+        Args:
+            parent (QtWidgets.QWidget | None, optional): The parent widget.
+                Defaults to None.
+            flag (QtCore.Qt.WindowType, optional): The Qt window flags.
+                Defaults to Window.
+            unique_id (str, optional): A unique identifier for restoring
+                window states. Defaults to "".
+        """
+        super().__init__(parent, flag, unique_id)
+        self.setWindowTitle(__product__)
+        self.resize(360, 360)
+
+        self.__favorites: list[str]
+        self.__tab_widget: QtWidgets.QTabWidget
+        self.__create_widget: CreateControllerWidget
+        self.__transform_shape: TransformShapeWidget
+        self.__line_width: LineWidthWidget
+        self.__wireframe_color: WireframeColorWidget
+        self.__mirror_widget: MirrorControllerWidget
+
+    def _create_tab_page(
+        self, *tab_widgets: QtWidgets.QWidget
+    ) -> QtWidgets.QWidget:
+        """Creates a tab page containing widgets separated by horizontal lines.
+
+        Args:
+            *tab_widgets (QtWidgets.QWidget): Child widgets to stack
+                vertically.
+
+        Returns:
+            QtWidgets.QWidget: The constructed tab page widget.
+        """
+        page: QtWidgets.QWidget = QtWidgets.QWidget(self.__tab_widget)
+        page_layout: QtWidgets.QVBoxLayout = QtWidgets.QVBoxLayout(page)
+        page_layout.setContentsMargins(6, 6, 6, 6)
+
+        for idx, widget in enumerate(tab_widgets):
+            if idx > 0:
+                page_layout.addWidget(widgets.HorizontalLine(page))
+            page_layout.addWidget(widget)
+
+        page_layout.addStretch(True)
+        return page
+
+    def _set_favorites(self, value: list[str]) -> None:
+        """Applies loaded favorite preset IDs and refreshes the preset list.
+
+        Args:
+            value (list[str]): List of favorited preset identifiers.
+        """
+        self.__favorites = list(value)
+        self.__create_widget.shape_list().reload_presets(self.__favorites)
+
+    def _get_favorites(self) -> list[str]:
+        """Returns the current list of favorited preset identifiers.
+
+        Returns:
+            list[str]: Favorited preset identifiers.
+        """
+        return list(self.__favorites)
+
+    def create_ui(self, parent: QtWidgets.QWidget) -> None:
+        """Creates the tool-specific user interface elements.
+
+        Args:
+            parent (QtWidgets.QWidget): The parent widget for UI containment.
+        """
+        self.__favorites = []
+
+        layout: QtWidgets.QVBoxLayout = QtWidgets.QVBoxLayout(parent)
+        layout.setContentsMargins(0, 0, 0, 0)
+
+        self.__tab_widget = QtWidgets.QTabWidget(parent)
+        layout.addWidget(self.__tab_widget)
+
+        self.__create_widget = CreateControllerWidget(parent)
+        self.__create_widget.create_requested.connect(self.apply_create)
+        self.__create_widget.replace_shape_requested.connect(
+            self.apply_replace_shape
         )
 
-    @widgets.undo
-    def apply(self) -> None:
-        '''Apply'''
+        shape_list: ShapeListWidget = self.__create_widget.shape_list()
+        shape_list.save_preset_requested.connect(self.apply_save_preset)
+        shape_list.toggle_favorite_requested.connect(self.apply_toggle_favorite)
+        shape_list.rename_preset_requested.connect(self.apply_rename_preset)
+        shape_list.overwrite_preset_requested.connect(
+            self.apply_overwrite_preset
+        )
+        shape_list.delete_preset_requested.connect(self.apply_delete_preset)
+        shape_list.reload_presets(self.__favorites)
+
+        self.__transform_shape = TransformShapeWidget(parent)
+        self.__transform_shape.scale_requested.connect(self.apply_scale_cvs)
+        self.__transform_shape.rotate_requested.connect(self.apply_rotate_cvs)
+
+        self.__line_width = LineWidthWidget(parent)
+        self.__line_width.apply_requested.connect(self.apply_line_width)
+
+        self.__wireframe_color = WireframeColorWidget(parent)
+        self.__wireframe_color.apply_requested.connect(self.apply_color)
+        self.__wireframe_color.clear_requested.connect(self.apply_clear_color)
+
+        self.__mirror_widget = MirrorControllerWidget(parent)
+        self.__mirror_widget.apply_requested.connect(self.apply_mirror)
+
+        self.__tab_widget.addTab(
+            self._create_tab_page(self.__create_widget),
+            "Create",
+        )
+        self.__tab_widget.addTab(
+            self._create_tab_page(
+                self.__transform_shape,
+                self.__line_width,
+                self.__wireframe_color,
+            ),
+            "Edit",
+        )
+        self.__tab_widget.addTab(
+            self._create_tab_page(self.__mirror_widget),
+            "Mirror",
+        )
+
+        settings: Settings = self.tool_settings()
+        settings.window_geo.bind(
+            setter=self.restoreGeometry,
+            getter=self.saveGeometry,
+            encoder=utils.qt_to_ascii,
+            decoder=utils.ascii_to_qt,
+        )
+        settings.current_tab.bind(
+            setter=self.__tab_widget.setCurrentIndex,
+            getter=self.__tab_widget.currentIndex,
+        )
+        settings.favorites.bind(
+            setter=self._set_favorites,
+            getter=self._get_favorites,
+        )
+        settings.shape.bind(
+            setter=self.__create_widget.set_shape,
+            getter=self.__create_widget.shape,
+        )
+        settings.source_filter.bind(
+            setter=shape_list.set_source_filter,
+            getter=shape_list.source_filter,
+        )
+        settings.favorites_only.bind(
+            setter=shape_list.set_favorites_only,
+            getter=shape_list.is_favorites_only,
+        )
+        settings.placement.bind(
+            setter=self.__create_widget.set_placement,
+            getter=self.__create_widget.placement,
+        )
+        settings.orientation.bind(
+            setter=self.__create_widget.set_orientation,
+            getter=self.__create_widget.orientation,
+        )
+        settings.radius.bind(
+            setter=self.__create_widget.set_radius,
+            getter=self.__create_widget.radius,
+        )
+        settings.offset_count.bind(
+            setter=self.__create_widget.set_offset_count,
+            getter=self.__create_widget.offset_count,
+        )
+        settings.edit_scale.bind(
+            setter=self.__transform_shape.set_scale_factor,
+            getter=self.__transform_shape.scale_factor,
+        )
+        settings.line_width.bind(
+            setter=self.__line_width.set_line_width,
+            getter=self.__line_width.line_width,
+        )
+        settings.line_color.bind(
+            setter=self.__wireframe_color.set_color,
+            getter=self.__wireframe_color.color,
+        )
+        settings.mirror_across.bind(
+            setter=self.__mirror_widget.set_across,
+            getter=self.__mirror_widget.across,
+        )
+        settings.mirror_search.bind(
+            setter=self.__mirror_widget.set_search,
+            getter=self.__mirror_widget.search,
+        )
+        settings.mirror_replace.bind(
+            setter=self.__mirror_widget.set_replace,
+            getter=self.__mirror_widget.replace,
+        )
+
+    def _selected_curve_data(self) -> list[dcc.curve.CurveData]:
+        """Loads curve data for the currently selected shape preset.
+
+        Returns:
+            list[dcc.curve.CurveData]: Loaded curve data, or an empty list if
+                no valid preset is selected.
+        """
+        preset: dcc.curve.CurvePreset | None = (
+            self.__create_widget.shape_list().selected_preset()
+        )
+        if preset is None:
+            _logger.error("Select a controller shape preset from the list.")
+            return []
+
+        curves_data: list[dcc.curve.CurveData] = dcc.curve.load_curve_preset(
+            preset.json_path
+        )
+        if not curves_data:
+            _logger.error(
+                "Failed to load curve preset: %s", preset.json_path.name
+            )
+            return []
+
+        return curves_data
+
+    def _resolve_curve_source(self) -> str:
+        """Validates and returns the first selected NURBS curve transform.
+
+        Returns:
+            str: Full DAG path of the selected curve transform, or an empty
+                string if validation fails.
+        """
+        selection: list[str] = cmds.ls(
+            selection=True, type="transform", long=True
+        )
+        if not selection:
+            _logger.error("Select a NURBS curve transform to save.")
+            return ""
+
+        node: str = selection[0]
+        shapes: list[str] = (
+            cmds.listRelatives(
+                node, shapes=True, fullPath=True, type="nurbsCurve"
+            )
+            or []
+        )
+        if not shapes:
+            _logger.error("Selected transform contains no NURBS curve shapes.")
+            return ""
+
+        return node
+
+    @dcc.undo
+    def apply_create(self) -> None:
+        """Validates settings and creates controllers for the selection."""
         self.save_settings()
-        main()
+
+        curves_data: list[dcc.curve.CurveData] = self._selected_curve_data()
+        if not curves_data:
+            return
+
+        settings: Settings = self.tool_settings()
+        selection: list[str] = cmds.ls(selection=True, flatten=True, long=True)
+
+        created: list[str] = create_controllers_from_selection(
+            selection=selection,
+            curves_data=curves_data,
+            each=settings.placement.value() == PLACEMENT_EACH,
+            align=settings.orientation.value() == ORIENTATION_TARGET,
+            radius=settings.radius.value(),
+            offset_count=settings.offset_count.value(),
+        )
+        if not created:
+            _logger.error(
+                "No supported components or objects found in selection."
+            )
+            return
+
+        cmds.select(*created, replace=True)
+        _logger.info("Done.")
+
+    @dcc.undo
+    def apply_replace_shape(self) -> None:
+        """Replaces curve shapes on selected transforms with the active preset."""
+        self.save_settings()
+
+        curves_data: list[dcc.curve.CurveData] = self._selected_curve_data()
+        if not curves_data:
+            return
+
+        selection: list[str] = cmds.ls(
+            selection=True, type="transform", long=True
+        )
+        if not selection:
+            _logger.error("Select at least one transform to replace shapes.")
+            return
+
+        radius: float = self.tool_settings().radius.value()
+        for node in selection:
+            dcc.curve.replace_shapes(node, curves_data, radius=radius)
+
+        cmds.select(*selection, replace=True)
+        _logger.info("Done.")
+
+    def apply_save_preset(self) -> None:
+        """Prompts for a name and saves the selected curve as a user preset."""
+        node: str = self._resolve_curve_source()
+        if not node:
+            return
+
+        default_name: str = node.split("|")[-1]
+        preset_name: str
+        accepted: bool
+        preset_name, accepted = QtWidgets.QInputDialog.getText(
+            self,
+            "Save Curve Preset",
+            "Preset Name:",
+            QtWidgets.QLineEdit.EchoMode.Normal,
+            default_name,
+        )
+        if not accepted:
+            return
+
+        clean_name: str = preset_name.strip()
+        if not dcc.curve.is_valid_preset_name(clean_name):
+            _logger.error("Invalid preset name: %s", preset_name)
+            return
+
+        existing_json: pathlib.Path = USER_PRESET_DIR / f"{clean_name}.json"
+        if existing_json.exists():
+            answer = QtWidgets.QMessageBox.question(
+                self,
+                "Overwrite Preset",
+                f"User preset '{clean_name}' already exists. Overwrite?",
+            )
+            if answer != QtWidgets.QMessageBox.StandardButton.Yes:
+                return
+
+        try:
+            saved: dcc.curve.CurvePreset = dcc.curve.save_curve_preset(
+                node,
+                clean_name,
+                USER_PRESET_DIR,
+                is_user=True,
+            )
+        except (OSError, ValueError) as exc:
+            _logger.error("Failed to save preset: %s", exc)
+            return
+
+        shape_list: ShapeListWidget = self.__create_widget.shape_list()
+        shape_list.reload_presets(self.__favorites)
+        shape_list.set_selected_shape(saved.preset_id)
+        self.save_settings()
+        _logger.info("Saved preset: %s", saved.name)
+
+    def apply_toggle_favorite(self, preset_id: str) -> None:
+        """Toggles the favorite state of the specified preset.
+
+        Args:
+            preset_id (str): The target scoped preset identifier.
+        """
+        if preset_id in self.__favorites:
+            self.__favorites.remove(preset_id)
+        else:
+            self.__favorites.append(preset_id)
+
+        self.__create_widget.shape_list().reload_presets(self.__favorites)
+        self.save_settings()
+
+    def apply_rename_preset(self, preset_id: str) -> None:
+        """Prompts for a new name and renames the specified user preset.
+
+        Args:
+            preset_id (str): The current scoped preset identifier.
+        """
+        shape_list: ShapeListWidget = self.__create_widget.shape_list()
+        preset: dcc.curve.CurvePreset | None = shape_list.preset_by_id(
+            preset_id
+        )
+        if preset is None or not preset.is_user:
+            return
+
+        new_name: str
+        accepted: bool
+        new_name, accepted = QtWidgets.QInputDialog.getText(
+            self,
+            "Rename Curve Preset",
+            "New Name:",
+            QtWidgets.QLineEdit.EchoMode.Normal,
+            preset.name,
+        )
+        if not accepted:
+            return
+
+        clean_name: str = new_name.strip()
+        if not clean_name or clean_name == preset.name:
+            return
+
+        try:
+            renamed: dcc.curve.CurvePreset = dcc.curve.rename_curve_preset(
+                preset, clean_name
+            )
+        except (OSError, ValueError) as exc:
+            _logger.error("Failed to rename preset: %s", exc)
+            return
+
+        if preset_id in self.__favorites:
+            idx: int = self.__favorites.index(preset_id)
+            self.__favorites[idx] = renamed.preset_id
+
+        shape_list.reload_presets(self.__favorites)
+        shape_list.set_selected_shape(renamed.preset_id)
+        self.save_settings()
+        _logger.info("Renamed preset to: %s", renamed.name)
+
+    def apply_overwrite_preset(self, preset_id: str) -> None:
+        """Overwrites the specified user shape preset with the selected curve.
+
+        Args:
+            preset_id (str): The target scoped preset identifier.
+        """
+        shape_list: ShapeListWidget = self.__create_widget.shape_list()
+        preset: dcc.curve.CurvePreset | None = shape_list.preset_by_id(
+            preset_id
+        )
+        if preset is None or not preset.is_user:
+            return
+
+        node: str = self._resolve_curve_source()
+        if not node:
+            return
+
+        answer = QtWidgets.QMessageBox.question(
+            self,
+            "Overwrite Preset",
+            f"Overwrite user preset '{preset.name}' with selected curve?",
+        )
+        if answer != QtWidgets.QMessageBox.StandardButton.Yes:
+            return
+
+        try:
+            dcc.curve.save_curve_preset(
+                node,
+                preset.name,
+                USER_PRESET_DIR,
+                is_user=True,
+            )
+        except (OSError, ValueError) as exc:
+            _logger.error("Failed to overwrite preset: %s", exc)
+            return
+
+        shape_list.reload_presets(self.__favorites)
+        shape_list.set_selected_shape(preset.preset_id)
+        _logger.info("Overwrote preset: %s", preset.name)
+
+    def apply_delete_preset(self, preset_id: str) -> None:
+        """Prompts for confirmation and deletes the specified user preset.
+
+        Args:
+            preset_id (str): The target scoped preset identifier.
+        """
+        shape_list: ShapeListWidget = self.__create_widget.shape_list()
+        preset: dcc.curve.CurvePreset | None = shape_list.preset_by_id(
+            preset_id
+        )
+        if preset is None or not preset.is_user:
+            return
+
+        answer = QtWidgets.QMessageBox.question(
+            self,
+            "Delete Preset",
+            f"Delete user preset '{preset.name}'?",
+        )
+        if answer != QtWidgets.QMessageBox.StandardButton.Yes:
+            return
+
+        try:
+            dcc.curve.delete_curve_preset(preset)
+        except (OSError, ValueError) as exc:
+            _logger.error("Failed to delete preset: %s", exc)
+            return
+
+        if preset_id in self.__favorites:
+            self.__favorites.remove(preset_id)
+
+        shape_list.reload_presets(self.__favorites)
+        self.save_settings()
+        _logger.info("Deleted preset: %s", preset.name)
+
+    @dcc.undo
+    def apply_scale_cvs(self) -> None:
+        """Scales curve CVs of selected transforms around their local origin."""
+        self.save_settings()
+
+        selection: list[str] = cmds.ls(
+            selection=True, type="transform", long=True
+        )
+        if not selection:
+            _logger.error("Select at least one controller to scale.")
+            return
+
+        factor: float = self.tool_settings().edit_scale.value()
+        for node in selection:
+            _scale_curve_cvs(node, factor)
+
+        _logger.info("Done.")
+
+    @dcc.undo
+    def apply_rotate_cvs(self, rx: float, ry: float, rz: float) -> None:
+        """Rotates curve CVs of selected transforms around their local origin.
+
+        Args:
+            rx (float): Rotation angle around local X in degrees.
+            ry (float): Rotation angle around local Y in degrees.
+            rz (float): Rotation angle around local Z in degrees.
+        """
+        selection: list[str] = cmds.ls(
+            selection=True, type="transform", long=True
+        )
+        if not selection:
+            _logger.error("Select at least one controller to rotate.")
+            return
+
+        for node in selection:
+            _rotate_curve_cvs(node, rx, ry, rz)
+
+        _logger.info("Done.")
+
+    @dcc.undo
+    def apply_line_width(self) -> None:
+        """Applies the configured line width to selected controller shapes."""
+        self.save_settings()
+
+        selection: list[str] = cmds.ls(
+            selection=True, type="transform", long=True
+        )
+        if not selection:
+            _logger.error("Select at least one controller to edit.")
+            return
+
+        width: float = self.tool_settings().line_width.value()
+        for node in selection:
+            shapes: list[str] = (
+                cmds.listRelatives(node, shapes=True, fullPath=True) or []
+            )
+            for shape in shapes:
+                if cmds.objExists(f"{shape}.lineWidth"):
+                    cmds.setAttr(f"{shape}.lineWidth", width)
+
+        _logger.info("Done.")
+
+    @dcc.undo
+    def apply_color(self) -> None:
+        """Applies the configured RGB wireframe color to selected nodes."""
+        self.save_settings()
+
+        selection: list[str] = cmds.ls(
+            selection=True, type="transform", long=True
+        )
+        if not selection:
+            _logger.error("Select at least one controller to color.")
+            return
+
+        color: list[float] = self.tool_settings().line_color.value()
+        for node in selection:
+            cmds.setAttr(f"{node}.overrideEnabled", True)
+            cmds.setAttr(f"{node}.overrideRGBColors", True)
+            cmds.setAttr(f"{node}.overrideColorRGB", *color, type="double3")
+
+        _logger.info("Done.")
+
+    @dcc.undo
+    def apply_clear_color(self) -> None:
+        """Disables wireframe color override on selected nodes and shapes."""
+        selection: list[str] = cmds.ls(
+            selection=True, type="transform", long=True
+        )
+        if not selection:
+            _logger.error("Select at least one controller to clear color.")
+            return
+
+        for node in selection:
+            cmds.setAttr(f"{node}.overrideEnabled", False)
+            shapes: list[str] = (
+                cmds.listRelatives(node, shapes=True, fullPath=True) or []
+            )
+            for shape in shapes:
+                if cmds.objExists(f"{shape}.overrideEnabled"):
+                    cmds.setAttr(f"{shape}.overrideEnabled", False)
+
+        _logger.info("Done.")
+
+    @dcc.undo
+    def apply_mirror(self) -> None:
+        """Mirrors selected controller shapes across the configured plane.
+
+        TODO:
+            Implement world-space curve mirroring (Replace Target / Create New)
+            using amaterasu.base.dcc.curve.
+        """
+        self.save_settings()
+        _logger.warning("Mirror Shape is not implemented yet.")
 
 
-# ==============================================================================
-#
-# Functions
-#
-# ==============================================================================
-def main(unique_id: str = '') -> None:
-    '''Show window.'''
+def _build_preset_icon(
+    preset: dcc.curve.CurvePreset,
+    is_favorite: bool,
+) -> QtGui.QIcon:
+    """Builds a QIcon for a preset with optional favorite and user badges.
+
+    Args:
+        preset (dcc.curve.CurvePreset): The target curve preset metadata.
+        is_favorite (bool): Whether the preset is marked as a favorite.
+
+    Returns:
+        QtGui.QIcon: Rendered icon with overlay indicators.
+    """
+    size: int = ICON_SIZE.width()
+    pixmap: QtGui.QPixmap = QtGui.QPixmap(size, size)
+    pixmap.fill(QtCore.Qt.GlobalColor.transparent)
+
+    painter: QtGui.QPainter = QtGui.QPainter(pixmap)
+    painter.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
+
+    if preset.icon_path.is_file():
+        src: QtGui.QPixmap = QtGui.QPixmap(str(preset.icon_path))
+        if not src.isNull():
+            scaled: QtGui.QPixmap = src.scaled(
+                ICON_SIZE,
+                QtCore.Qt.AspectRatioMode.KeepAspectRatio,
+                QtCore.Qt.TransformationMode.SmoothTransformation,
+            )
+            pos_x: int = (size - scaled.width()) // 2
+            pos_y: int = (size - scaled.height()) // 2
+            painter.drawPixmap(pos_x, pos_y, scaled)
+
+    if is_favorite:
+        font: QtGui.QFont = painter.font()
+        font.setPixelSize(11)
+        painter.setFont(font)
+        painter.setPen(QtGui.QColor("#f5c542"))
+        painter.drawText(
+            2,
+            0,
+            14,
+            14,
+            QtCore.Qt.AlignmentFlag.AlignLeft
+            | QtCore.Qt.AlignmentFlag.AlignTop,
+            "★",
+        )
+
+    if preset.is_user:
+        painter.setPen(QtCore.Qt.PenStyle.NoPen)
+        painter.setBrush(QtGui.QColor("#6bd475"))
+        painter.drawEllipse(size - 9, 3, 6, 6)
+
+    painter.end()
+    return QtGui.QIcon(pixmap)
+
+
+def _compose_world_matrix(
+    position: OpenMaya.MVector,
+    rotation: OpenMaya.MMatrix | None,
+) -> OpenMaya.MMatrix:
+    """Combines a world-space position and optional rotation into a matrix.
+
+    Args:
+        position (OpenMaya.MVector): World-space translation vector.
+        rotation (OpenMaya.MMatrix | None): World-space orthonormal rotation
+            matrix, or None for identity rotation.
+
+    Returns:
+        OpenMaya.MMatrix: Combined world-space transformation matrix.
+    """
+    matrix: OpenMaya.MMatrix = (
+        OpenMaya.MMatrix(rotation)
+        if rotation is not None
+        else OpenMaya.MMatrix()
+    )
+    matrix[12] = position.x
+    matrix[13] = position.y
+    matrix[14] = position.z
+    return matrix
+
+
+def _resolve_target_matrices(
+    selection: list[str],
+    each: bool = False,
+    align: bool = True,
+) -> list[OpenMaya.MMatrix]:
+    """Resolves target world matrices from selected items.
+
+    Creates a single identity matrix at world origin when selection is empty.
+
+    Args:
+        selection (list[str]): Flattened list of selected Maya objects or
+            components.
+        each (bool, optional): True to return one matrix per item, False to
+            return a single averaged center matrix. Defaults to False.
+        align (bool, optional): True to match target component or loop frame,
+            False for world orientation. Defaults to True.
+
+    Returns:
+        list[OpenMaya.MMatrix]: List of resolved world matrices.
+    """
+    if not selection:
+        return [OpenMaya.MMatrix()]
+
+    samples: list[dcc.component.ComponentSample] = (
+        dcc.component.collect_samples(selection)
+    )
+    if not samples:
+        return []
+
+    if each:
+        matrices: list[OpenMaya.MMatrix] = []
+        for sample in samples:
+            rot_mat: OpenMaya.MMatrix | None = (
+                dcc.space.aim_matrix(sample.aim_vec, sample.up_vec)
+                if align
+                else None
+            )
+            matrices.append(_compose_world_matrix(sample.position, rot_mat))
+
+        return matrices
+
+    center: OpenMaya.MVector = OpenMaya.MVector(0.0, 0.0, 0.0)
+    for sample in samples:
+        center += sample.position
+
+    center /= float(len(samples))
+    rot_mat = (
+        dcc.component.resolve_center_orientation(samples) if align else None
+    )
+    return [_compose_world_matrix(center, rot_mat)]
+
+
+def _scale_curve_cvs(node_name: str, radius: float) -> None:
+    """Uniformly scales curve CVs around the local origin.
+
+    Args:
+        node_name (str): The controller transform node name or DAG path.
+        radius (float): Uniform scale factor for curve CVs.
+    """
+    if radius == 1.0:
+        return
+
+    shapes: list[str] = (
+        cmds.listRelatives(node_name, shapes=True, fullPath=True) or []
+    )
+    for shape in shapes:
+        if cmds.nodeType(shape) != "nurbsCurve":
+            continue
+
+        cmds.scale(
+            radius,
+            radius,
+            radius,
+            f"{shape}.cv[*]",
+            pivot=(0.0, 0.0, 0.0),
+            objectSpace=True,
+            relative=True,
+        )
+
+
+def _rotate_curve_cvs(
+    node_name: str,
+    rx: float,
+    ry: float,
+    rz: float,
+) -> None:
+    """Rotates curve CVs around the local origin.
+
+    Args:
+        node_name (str): The controller transform node name or DAG path.
+        rx (float): Rotation angle around local X in degrees.
+        ry (float): Rotation angle around local Y in degrees.
+        rz (float): Rotation angle around local Z in degrees.
+    """
+    shapes: list[str] = (
+        cmds.listRelatives(node_name, shapes=True, fullPath=True) or []
+    )
+    for shape in shapes:
+        if cmds.nodeType(shape) != "nurbsCurve":
+            continue
+
+        cmds.rotate(
+            rx,
+            ry,
+            rz,
+            f"{shape}.cv[*]",
+            pivot=(0.0, 0.0, 0.0),
+            objectSpace=True,
+            relative=True,
+        )
+
+
+def _create_offset_hierarchy(
+    base_name: str,
+    offset_count: int,
+) -> tuple[str | None, str | None]:
+    """Creates nested offset transform nodes for a controller.
+
+    Args:
+        base_name (str): Base name used for naming offset nodes.
+        offset_count (int): Number of nested offset null transforms to create.
+
+    Returns:
+        tuple[str | None, str | None]: A tuple of (top_node, bottom_node), or
+            (None, None) when offset_count is zero or less.
+    """
+    top_node: str | None = None
+    parent_node: str | None = None
+
+    for index in range(offset_count):
+        offset_name: str = f"{base_name}Offset{index}_null"
+        if parent_node:
+            parent_node = cmds.createNode(
+                "transform",
+                name=offset_name,
+                parent=parent_node,
+                skipSelect=True,
+            )
+        else:
+            parent_node = cmds.createNode(
+                "transform",
+                name=offset_name,
+                skipSelect=True,
+            )
+            top_node = parent_node
+
+    return top_node, parent_node
+
+
+def create_controller(
+    curves_data: list[dcc.curve.CurveData],
+    node_name: str = DEFAULT_NAME,
+    radius: float = 1.0,
+    offset_count: int = 0,
+    target_matrix: OpenMaya.MMatrix | None = None,
+) -> str:
+    """Creates a single controller with optional offset groups.
+
+    Args:
+        curves_data (list[dcc.curve.CurveData]): Serialized NURBS curve
+            definitions.
+        node_name (str, optional): Desired transform node name.
+            Defaults to DEFAULT_NAME.
+        radius (float, optional): Uniform scale factor for curve CVs.
+            Defaults to 1.0.
+        offset_count (int, optional): Number of nested offset null transforms.
+            Defaults to 0.
+        target_matrix (OpenMaya.MMatrix | None, optional): World matrix to
+            snap the controller hierarchy to. Defaults to None.
+
+    Returns:
+        str: Full DAG path of the created controller transform node, or an
+            empty string if curve creation failed.
+    """
+    resolved_name: str = node_name.strip() or DEFAULT_NAME
+    top_node: str | None
+    parent_node: str | None
+    top_node, parent_node = _create_offset_hierarchy(
+        resolved_name, offset_count
+    )
+
+    controller: str = dcc.curve.create_curve(resolved_name, None, curves_data)
+    if not controller:
+        if top_node and cmds.objExists(top_node):
+            cmds.delete(top_node)
+        return ""
+
+    _scale_curve_cvs(controller, radius)
+
+    if parent_node:
+        controller = cmds.parent(controller, parent_node)[0]
+        root_node: str = top_node or controller
+    else:
+        root_node = controller
+
+    if target_matrix is not None:
+        cmds.xform(root_node, matrix=list(target_matrix), worldSpace=True)
+
+    return cmds.ls(controller, long=True)[0]
+
+
+def create_controllers_from_selection(
+    selection: list[str],
+    curves_data: list[dcc.curve.CurveData],
+    each: bool = False,
+    align: bool = True,
+    node_name: str = DEFAULT_NAME,
+    radius: float = 1.0,
+    offset_count: int = 0,
+) -> list[str]:
+    """Creates controllers aligned to selected items or at world origin.
+
+    Args:
+        selection (list[str]): Flattened list of selected Maya objects or
+            components.
+        curves_data (list[dcc.curve.CurveData]): Serialized NURBS curve
+            definitions.
+        each (bool, optional): True to create one controller per selected item,
+            False to create one at the combined center. Defaults to False.
+        align (bool, optional): True to match target component or loop frame,
+            False for world orientation. Defaults to True.
+        node_name (str, optional): Desired transform node name.
+            Defaults to DEFAULT_NAME.
+        radius (float, optional): Uniform scale factor for curve CVs.
+            Defaults to 1.0.
+        offset_count (int, optional): Number of nested offset null transforms.
+            Defaults to 0.
+
+    Returns:
+        list[str]: Full DAG paths of the created controller transforms.
+    """
+    matrices: list[OpenMaya.MMatrix] = _resolve_target_matrices(
+        selection, each=each, align=align
+    )
+    if not matrices:
+        return []
+
+    created: list[str] = []
+    for target_matrix in matrices:
+        controller: str = create_controller(
+            curves_data=curves_data,
+            node_name=node_name,
+            radius=radius,
+            offset_count=offset_count,
+            target_matrix=target_matrix,
+        )
+        if controller:
+            created.append(controller)
+
+    return created
+
+
+def main(unique_id: str = "") -> None:
+    """Initializes and displays the main application window.
+
+    Args:
+        unique_id (str, optional): A unique identifier for restoring
+            window states. Defaults to "".
+    """
     window: MainWindow = MainWindow(unique_id=unique_id)
     window.show()
