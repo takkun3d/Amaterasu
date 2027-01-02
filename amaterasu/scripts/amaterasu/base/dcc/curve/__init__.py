@@ -26,11 +26,25 @@ to create complex NURBS curve shapes used for rigging and UI elements.
 from __future__ import annotations
 
 from amaterasu.base.dcc.curve.create import (
+    DEFAULT_CONTROLLER_NAME,
+    create_controller,
+    create_controllers_from_selection,
     create_curve,
+    create_from_preset,
     create_spherical_grid,
     replace_shapes,
 )
+from amaterasu.base.dcc.curve.edit import (
+    rotate_cvs,
+    scale_cvs,
+    set_line_width,
+)
 from amaterasu.base.dcc.curve.icon import generate_curve_icon
+from amaterasu.base.dcc.curve.mirror import (
+    mirror_controller,
+    mirror_controllers,
+    mirror_cvs,
+)
 from amaterasu.base.dcc.curve.preset import (
     AIM_TARGET,
     BODY,
@@ -45,6 +59,7 @@ from amaterasu.base.dcc.curve.preset import (
     SETTING,
     CurveData,
     CurvePreset,
+    get_system_preset_dir,
     make_preset_id,
 )
 from amaterasu.base.dcc.curve.query import (
@@ -67,6 +82,7 @@ __all__: list[str] = [
     "BODY",
     "CAMERA",
     "CLIP_PLANE",
+    "DEFAULT_CONTROLLER_NAME",
     "FILM_AREA",
     "FILM_OFFSET",
     "FRUSTUM",
@@ -76,19 +92,29 @@ __all__: list[str] = [
     "SETTING",
     "CurveData",
     "CurvePreset",
+    "create_controller",
+    "create_controllers_from_selection",
     "create_curve",
+    "create_from_preset",
     "create_spherical_grid",
     "delete_curve_preset",
     "extract_curve_data",
     "generate_curve_icon",
+    "get_system_preset_dir",
     "initial_up_vector",
     "is_valid_preset_name",
     "list_curve_presets",
     "load_curve_preset",
     "make_preset_id",
+    "mirror_controller",
+    "mirror_controllers",
+    "mirror_cvs",
     "normal_at_param",
     "rename_curve_preset",
     "replace_shapes",
     "resolve_curves",
+    "rotate_cvs",
     "save_curve_preset",
+    "scale_cvs",
+    "set_line_width",
 ]

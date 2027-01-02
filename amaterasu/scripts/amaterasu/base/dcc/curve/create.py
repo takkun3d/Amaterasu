@@ -26,13 +26,19 @@ spherical guides.
 
 from __future__ import annotations
 
+import pathlib
 from collections.abc import Sequence
 from typing import Any
 
 from maya import cmds
+from maya.api import OpenMaya
 
 from amaterasu.base import dcc
-from amaterasu.base.dcc.curve.preset import CurveData
+from amaterasu.base.dcc.curve.edit import scale_cvs
+from amaterasu.base.dcc.curve.preset import CurveData, get_system_preset_dir
+from amaterasu.base.dcc.curve.serialize import load_curve_preset
+
+DEFAULT_CONTROLLER_NAME: str = "controller"
 
 
 def _is_periodic_wrapped(points: list[list[float]], degree: int) -> bool:
@@ -83,9 +89,12 @@ def create_curve(
     Returns:
         str: The name of the created main transform node.
     """
-    main_ctrl: str = cmds.createNode("transform", name=name, skipSelect=True)
     if parent:
-        main_ctrl = cmds.parent(main_ctrl, parent)[0]
+        main_ctrl: str = cmds.createNode(
+            "transform", name=name, parent=parent, skipSelect=True
+        )
+    else:
+        main_ctrl = cmds.createNode("transform", name=name, skipSelect=True)
 
     for data in curves_data:
         degree: int = int(data.get("degree", 1))
@@ -213,7 +222,7 @@ def replace_shapes(
             )
 
     if old_shapes:
-        cmds.delete(old_shapes)
+        cmds.delete(*old_shapes)
 
     dcc.shape.combine(target_long, [temp_ctrl])
     dcc.node.normalize_shape_name(target_long)
@@ -330,3 +339,254 @@ def create_spherical_grid(
 
     curves[0] = cmds.rename(curves[0], f"{base_name}{axis_name[axis]}_C_crv")
     return curves[0]
+
+
+def _create_offset_hierarchy(
+    base_name: str,
+    offset_count: int,
+    parent: str | None = None,
+) -> tuple[str | None, str | None]:
+    """Creates nested offset transform nodes for a controller.
+
+    Args:
+        base_name (str): Base name used for naming offset nodes.
+        offset_count (int): Number of nested offset null transforms to create.
+        parent (str | None, optional): Optional parent transform for the
+            top-most offset null. Defaults to None.
+
+    Returns:
+        tuple[str | None, str | None]: A tuple of (top_node, bottom_node), or
+            (None, None) when offset_count is zero or less.
+    """
+    top_node: str | None = None
+    parent_node: str | None = parent
+
+    for index in range(offset_count):
+        offset_name: str = f"{base_name}Offset{index}_null"
+        if parent_node:
+            current: str = cmds.createNode(
+                "transform",
+                name=offset_name,
+                parent=parent_node,
+                skipSelect=True,
+            )
+        else:
+            current = cmds.createNode(
+                "transform",
+                name=offset_name,
+                skipSelect=True,
+            )
+
+        if top_node is None:
+            top_node = current
+
+        parent_node = current
+
+    if top_node is None:
+        return None, None
+
+    return top_node, parent_node
+
+
+def _resolve_target_matrices(
+    selection: list[str],
+    each: bool = False,
+    align: bool = True,
+) -> list[OpenMaya.MMatrix]:
+    """Resolves target world matrices from selected items.
+
+    Creates a single identity matrix at world origin when selection is empty.
+
+    Args:
+        selection (list[str]): Flattened list of selected Maya objects or
+            components.
+        each (bool, optional): True to return one matrix per item, False to
+            return a single averaged center matrix. Defaults to False.
+        align (bool, optional): True to match target component or loop frame,
+            False for world orientation. Defaults to True.
+
+    Returns:
+        list[OpenMaya.MMatrix]: List of resolved world matrices.
+    """
+    if not selection:
+        return [OpenMaya.MMatrix()]
+
+    samples: list[dcc.component.ComponentSample] = (
+        dcc.component.collect_samples(selection)
+    )
+    if not samples:
+        return []
+
+    if each:
+        matrices: list[OpenMaya.MMatrix] = []
+        for sample in samples:
+            rot_mat: OpenMaya.MMatrix | None = (
+                dcc.space.aim_matrix(sample.aim_vec, sample.up_vec)
+                if align
+                else None
+            )
+            matrices.append(dcc.space.compose_matrix(sample.position, rot_mat))
+
+        return matrices
+
+    center: OpenMaya.MVector = OpenMaya.MVector(0.0, 0.0, 0.0)
+    for sample in samples:
+        center += sample.position
+
+    center /= float(len(samples))
+    rot_mat = (
+        dcc.component.resolve_center_orientation(samples) if align else None
+    )
+    return [dcc.space.compose_matrix(center, rot_mat)]
+
+
+def create_controller(
+    curves_data: list[CurveData],
+    name: str = DEFAULT_CONTROLLER_NAME,
+    parent: str | None = None,
+    radius: float = 1.0,
+    offset_count: int = 0,
+    target_matrix: OpenMaya.MMatrix | None = None,
+) -> str:
+    """Creates a single controller with optional parent and offset groups.
+
+    Args:
+        curves_data (list[CurveData]): Serialized NURBS curve definitions.
+        name (str, optional): Desired transform node name.
+            Defaults to DEFAULT_CONTROLLER_NAME.
+        parent (str | None, optional): Optional parent transform DAG path.
+            Defaults to None.
+        radius (float, optional): Uniform scale factor for curve CVs.
+            Defaults to 1.0.
+        offset_count (int, optional): Number of nested offset null transforms.
+            Defaults to 0.
+        target_matrix (OpenMaya.MMatrix | None, optional): World matrix to
+            snap the controller hierarchy to. Defaults to None.
+
+    Returns:
+        str: Full DAG path of the created controller transform node, or an
+            empty string if curve creation failed.
+    """
+    resolved_name: str = name.strip() or DEFAULT_CONTROLLER_NAME
+    top_node: str | None
+    offset_bottom: str | None
+    top_node, offset_bottom = _create_offset_hierarchy(
+        resolved_name, offset_count, parent=parent
+    )
+
+    ctrl_parent: str | None = offset_bottom if offset_bottom else parent
+    controller: str = create_curve(resolved_name, ctrl_parent, curves_data)
+    if not controller:
+        if top_node and cmds.objExists(top_node):
+            cmds.delete(top_node)
+        return ""
+
+    scale_cvs(controller, radius)
+    root_node: str = top_node if top_node else controller
+
+    if target_matrix is not None:
+        dcc.space.set_world_matrix(root_node, target_matrix)
+
+    return cmds.ls(controller, long=True)[0]
+
+
+def create_from_preset(
+    preset_name: str,
+    name: str | None = None,
+    parent: str | None = None,
+    radius: float = 1.0,
+    offset_count: int = 0,
+    target_matrix: OpenMaya.MMatrix | None = None,
+    preset_dir: pathlib.Path | str | None = None,
+) -> str:
+    """Creates a controller from a named JSON curve preset.
+
+    Args:
+        preset_name (str): Base name of the JSON preset file (e.g., "sphere",
+            "cube", "locator").
+        name (str | None, optional): Desired controller transform name.
+            Defaults to preset_name when None.
+        parent (str | None, optional): Optional parent transform DAG path.
+            Defaults to None.
+        radius (float, optional): Uniform scale factor for curve CVs.
+            Defaults to 1.0.
+        offset_count (int, optional): Number of nested offset null transforms.
+            Defaults to 0.
+        target_matrix (OpenMaya.MMatrix | None, optional): World matrix to
+            snap the controller hierarchy to. Defaults to None.
+        preset_dir (pathlib.Path | str | None, optional): Directory containing
+            the preset JSON file. Defaults to SYSTEM_PRESET_DIR.
+
+    Returns:
+        str: Full DAG path of the created controller transform node, or an
+            empty string if the preset could not be loaded.
+    """
+    base_dir: pathlib.Path = (
+        pathlib.Path(preset_dir)
+        if preset_dir is not None
+        else get_system_preset_dir()
+    )
+    curves_data: list[CurveData] = load_curve_preset(
+        base_dir / f"{preset_name}.json"
+    )
+    if not curves_data:
+        return ""
+
+    return create_controller(
+        curves_data=curves_data,
+        name=name if name is not None else preset_name,
+        parent=parent,
+        radius=radius,
+        offset_count=offset_count,
+        target_matrix=target_matrix,
+    )
+
+
+def create_controllers_from_selection(
+    selection: list[str],
+    curves_data: list[CurveData],
+    each: bool = False,
+    align: bool = True,
+    name: str = DEFAULT_CONTROLLER_NAME,
+    radius: float = 1.0,
+    offset_count: int = 0,
+) -> list[str]:
+    """Creates controllers aligned to selected items or at world origin.
+
+    Args:
+        selection (list[str]): Flattened list of selected Maya objects or
+            components.
+        curves_data (list[CurveData]): Serialized NURBS curve definitions.
+        each (bool, optional): True to create one controller per selected item,
+            False to create one at the combined center. Defaults to False.
+        align (bool, optional): True to match target component or loop frame,
+            False for world orientation. Defaults to True.
+        name (str, optional): Desired transform node name.
+            Defaults to DEFAULT_CONTROLLER_NAME.
+        radius (float, optional): Uniform scale factor for curve CVs.
+            Defaults to 1.0.
+        offset_count (int, optional): Number of nested offset null transforms.
+            Defaults to 0.
+
+    Returns:
+        list[str]: Full DAG paths of the created controller transforms.
+    """
+    matrices: list[OpenMaya.MMatrix] = _resolve_target_matrices(
+        selection, each=each, align=align
+    )
+    if not matrices:
+        return []
+
+    created: list[str] = []
+    for target_matrix in matrices:
+        controller: str = create_controller(
+            curves_data=curves_data,
+            name=name,
+            radius=radius,
+            offset_count=offset_count,
+            target_matrix=target_matrix,
+        )
+        if controller:
+            created.append(controller)
+
+    return created

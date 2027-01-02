@@ -26,8 +26,8 @@ CAMERA, GRID).
 
 from __future__ import annotations
 
-from collections.abc import Sequence
 import pathlib
+from collections.abc import Sequence
 from typing import NamedTuple, TypedDict
 
 
@@ -89,6 +89,17 @@ def make_preset_id(name: str, is_user: bool) -> str:
     """
     scope: str = "user" if is_user else "system"
     return f"{scope}:{name}"
+
+
+def get_system_preset_dir() -> pathlib.Path:
+    """Returns the directory path containing built-in controller presets.
+
+    Returns:
+        pathlib.Path: Path to the built-in controller preset directory.
+    """
+    from amaterasu import env
+
+    return env.RESOURCE_PATH / "controller"
 
 
 ROOT: list[CurveData] = [

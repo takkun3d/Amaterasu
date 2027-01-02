@@ -52,11 +52,15 @@ def _sample_curve_local_points(
             OpenMaya.MSpace.kObject
         )
         points: list[tuple[float, float, float]] = [
-            (pt.x, pt.y, pt.z) for pt in cvs
+            (pt.x, pt.y, pt.z)
+            for pt in cvs  # type: ignore
         ]
-        if form != OpenMaya.MFnNurbsCurve.kOpen and points:
-            if points[0] != points[-1]:
-                points.append(points[0])
+        if (
+            form != OpenMaya.MFnNurbsCurve.kOpen
+            and points
+            and points[0] != points[-1]
+        ):
+            points.append(points[0])
 
         return points
 
