@@ -34,6 +34,15 @@ AXIS_VECTORS: tuple[tuple[float, float, float], ...] = (
     (0.0, 0.0, 1.0),
 )
 
+MIRROR_PLANE_XY: int = 0
+MIRROR_PLANE_YZ: int = 1
+MIRROR_PLANE_XZ: int = 2
+MIRROR_PLANES: tuple[str, ...] = ("XY", "YZ", "XZ")
+
+MIRROR_FUNCTION_BEHAVIOR: int = 0
+MIRROR_FUNCTION_ORIENTATION: int = 1
+MIRROR_FUNCTIONS: tuple[str, ...] = ("Behavior", "Orientation")
+
 
 def extract_rotation(matrix: OpenMaya.MMatrix) -> OpenMaya.MMatrix:
     """Extracts a pure rotation matrix without translation, scale, or shear.
@@ -369,3 +378,111 @@ def plane_normal_from_axis(
             return proj.normal()  # type: ignore
 
     return OpenMaya.MVector(0.0, 1.0, 0.0)
+
+
+def compose_matrix(
+    position: OpenMaya.MVector,
+    rotation: OpenMaya.MMatrix | None = None,
+) -> OpenMaya.MMatrix:
+    """Combines a translation vector and optional rotation into a matrix.
+
+    Args:
+        position (OpenMaya.MVector): Translation vector.
+        rotation (OpenMaya.MMatrix | None, optional): Orthonormal rotation
+            matrix, or None for identity rotation. Defaults to None.
+
+    Returns:
+        OpenMaya.MMatrix: Combined 4x4 transformation matrix.
+    """
+    matrix: OpenMaya.MMatrix = (
+        OpenMaya.MMatrix(rotation)
+        if rotation is not None
+        else OpenMaya.MMatrix()
+    )
+    matrix[12] = position.x
+    matrix[13] = position.y
+    matrix[14] = position.z
+    return matrix
+
+
+def mirror_signs(
+    across: int = MIRROR_PLANE_YZ,
+) -> tuple[float, float, float]:
+    """Returns axis reflection multipliers for the specified mirror plane.
+
+    Args:
+        across (int, optional): Mirror plane index (0: XY, 1: YZ, 2: XZ).
+            Defaults to MIRROR_PLANE_YZ.
+
+    Returns:
+        tuple[float, float, float]: Reflection signs (sx, sy, sz).
+    """
+    if across == MIRROR_PLANE_XY:
+        return (1.0, 1.0, -1.0)
+
+    if across == MIRROR_PLANE_XZ:
+        return (1.0, -1.0, 1.0)
+
+    return (-1.0, 1.0, 1.0)
+
+
+def mirror_matrix(
+    world_matrix: OpenMaya.MMatrix,
+    across: int = MIRROR_PLANE_YZ,
+    behavior: bool = True,
+) -> OpenMaya.MMatrix:
+    """Computes a right-handed mirrored world matrix without negative scale.
+
+    Args:
+        world_matrix (OpenMaya.MMatrix): Source world transformation matrix.
+        across (int, optional): Mirror plane index (0: XY, 1: YZ, 2: XZ).
+            Defaults to MIRROR_PLANE_YZ.
+        behavior (bool, optional): True for Behavior mirroring (symmetric
+            rotation preserving right-handedness), False for Orientation
+            mirroring (world rotation preserved). Defaults to True.
+
+    Returns:
+        OpenMaya.MMatrix: Orthonormal mirrored world transformation matrix.
+    """
+    sx: float
+    sy: float
+    sz: float
+    sx, sy, sz = mirror_signs(across)
+
+    x_axis: OpenMaya.MVector = axis_vector(world_matrix, AXIS_X)
+    y_axis: OpenMaya.MVector = axis_vector(world_matrix, AXIS_Y)
+    z_axis: OpenMaya.MVector = (x_axis ^ y_axis).normal()
+    y_axis = (z_axis ^ x_axis).normal()
+
+    if behavior:
+        rx: float = -sx
+        ry: float = -sy
+        rz: float = -sz
+        x_axis = OpenMaya.MVector(x_axis.x * rx, x_axis.y * ry, x_axis.z * rz)
+        y_axis = OpenMaya.MVector(y_axis.x * rx, y_axis.y * ry, y_axis.z * rz)
+        z_axis = OpenMaya.MVector(z_axis.x * rx, z_axis.y * ry, z_axis.z * rz)
+
+    px: float = world_matrix[12] * sx
+    py: float = world_matrix[13] * sy
+    pz: float = world_matrix[14] * sz
+
+    return OpenMaya.MMatrix(
+        (
+            x_axis.x,
+            x_axis.y,
+            x_axis.z,
+            0.0,
+            y_axis.x,
+            y_axis.y,
+            y_axis.z,
+            0.0,
+            z_axis.x,
+            z_axis.y,
+            z_axis.z,
+            0.0,
+            px,
+            py,
+            pz,
+            1.0,
+        )
+    )

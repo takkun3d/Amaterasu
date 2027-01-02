@@ -85,11 +85,6 @@ COLOR_MODE_INDEX: int = 0
 COLOR_MODE_RGB: int = 1
 COLOR_MODES: tuple[str, ...] = ("Index", "RGB")
 
-MIRROR_PLANES: tuple[str, ...] = ("XY", "YZ", "XZ")
-MIRROR_FUNCTION_BEHAVIOR: int = 0
-MIRROR_FUNCTION_ORIENTATION: int = 1
-MIRROR_FUNCTIONS: tuple[str, ...] = ("Behavior", "Orientation")
-
 
 class Settings(framework.ToolSettings):
     """Settings for the Create Controller tool.
@@ -149,9 +144,11 @@ class Settings(framework.ToolSettings):
     outliner_color: framework.Variant[list[float]] = framework.Variant(
         [1.0, 0.0, 0.0]
     )
-    mirror_across: framework.Variant[int] = framework.Variant(1)
+    mirror_across: framework.Variant[int] = framework.Variant(
+        dcc.space.MIRROR_PLANE_YZ
+    )
     mirror_function: framework.Variant[int] = framework.Variant(
-        MIRROR_FUNCTION_BEHAVIOR
+        dcc.space.MIRROR_FUNCTION_BEHAVIOR
     )
     mirror_search: framework.Variant[str] = framework.Variant("_L_")
     mirror_replace: framework.Variant[str] = framework.Variant("_R_")
@@ -975,11 +972,11 @@ class MirrorControllerWidget(QtWidgets.QWidget):
         main_layout.addLayout(form_layout)
 
         self.__across: QtWidgets.QComboBox = QtWidgets.QComboBox(self)
-        self.__across.addItems(MIRROR_PLANES)
+        self.__across.addItems(dcc.space.MIRROR_PLANES)
         form_layout.addRow(widgets.FormLabel("Across"), self.__across)
 
         self.__function: QtWidgets.QComboBox = QtWidgets.QComboBox(self)
-        self.__function.addItems(MIRROR_FUNCTIONS)
+        self.__function.addItems(dcc.space.MIRROR_FUNCTIONS)
         form_layout.addRow(widgets.FormLabel("Function"), self.__function)
 
         self.__search: QtWidgets.QLineEdit = QtWidgets.QLineEdit(self)
@@ -1773,7 +1770,8 @@ class MainWindow(framework.ToolWindow[Settings]):
             selection=selection,
             across=settings.mirror_across.value(),
             behavior=(
-                settings.mirror_function.value() == MIRROR_FUNCTION_BEHAVIOR
+                settings.mirror_function.value()
+                == dcc.space.MIRROR_FUNCTION_BEHAVIOR
             ),
             search=settings.mirror_search.value(),
             replace=settings.mirror_replace.value(),
@@ -1859,31 +1857,6 @@ def _build_preset_icon(
     return QtGui.QIcon(pixmap)
 
 
-def _compose_world_matrix(
-    position: OpenMaya.MVector,
-    rotation: OpenMaya.MMatrix | None,
-) -> OpenMaya.MMatrix:
-    """Combines a world-space position and optional rotation into a matrix.
-
-    Args:
-        position (OpenMaya.MVector): World-space translation vector.
-        rotation (OpenMaya.MMatrix | None): World-space orthonormal rotation
-            matrix, or None for identity rotation.
-
-    Returns:
-        OpenMaya.MMatrix: Combined world-space transformation matrix.
-    """
-    matrix: OpenMaya.MMatrix = (
-        OpenMaya.MMatrix(rotation)
-        if rotation is not None
-        else OpenMaya.MMatrix()
-    )
-    matrix[12] = position.x
-    matrix[13] = position.y
-    matrix[14] = position.z
-    return matrix
-
-
 def _resolve_target_matrices(
     selection: list[str],
     each: bool = False,
@@ -1921,7 +1894,7 @@ def _resolve_target_matrices(
                 if align
                 else None
             )
-            matrices.append(_compose_world_matrix(sample.position, rot_mat))
+            matrices.append(dcc.space.compose_matrix(sample.position, rot_mat))
 
         return matrices
 
@@ -1933,7 +1906,7 @@ def _resolve_target_matrices(
     rot_mat = (
         dcc.component.resolve_center_orientation(samples) if align else None
     )
-    return [_compose_world_matrix(center, rot_mat)]
+    return [dcc.space.compose_matrix(center, rot_mat)]
 
 
 def _scale_curve_cvs(node_name: str, radius: float) -> None:
@@ -2140,75 +2113,6 @@ def create_controllers_from_selection(
     return created
 
 
-def _mirror_signs(across: int) -> tuple[float, float, float]:
-    """Returns axis reflection signs for the specified world mirror plane.
-
-    Args:
-        across (int): Mirror plane index (0: XY, 1: YZ, 2: XZ).
-
-    Returns:
-        tuple[float, float, float]: Reflection multipliers (sx, sy, sz).
-    """
-    if across == 0:
-        return (1.0, 1.0, -1.0)
-    if across == 2:
-        return (1.0, -1.0, 1.0)
-    return (-1.0, 1.0, 1.0)
-
-
-def _compute_mirrored_matrix(
-    world_matrix: OpenMaya.MMatrix,
-    across: int,
-    behavior: bool,
-) -> OpenMaya.MMatrix:
-    """Computes a right-handed mirrored world matrix without negative scale.
-
-    Args:
-        world_matrix (OpenMaya.MMatrix): Source node world matrix.
-        across (int): Mirror plane index (0: XY, 1: YZ, 2: XZ).
-        behavior (bool): True for Behavior mirroring (axis flip preserving
-            right-handedness), False for Orientation mirroring (world rotation
-            preserved).
-
-    Returns:
-        OpenMaya.MMatrix: Orthonormal mirrored world transformation matrix.
-    """
-    sx: float
-    sy: float
-    sz: float
-    sx, sy, sz = _mirror_signs(across)
-
-    x_axis: OpenMaya.MVector = OpenMaya.MVector(
-        world_matrix[0], world_matrix[1], world_matrix[2]
-    ).normal()
-    y_axis: OpenMaya.MVector = OpenMaya.MVector(
-        world_matrix[4], world_matrix[5], world_matrix[6]
-    ).normal()
-    z_axis: OpenMaya.MVector = (x_axis ^ y_axis).normal()
-    y_axis = (z_axis ^ x_axis).normal()
-
-    if behavior:
-        rx: float = -sx
-        ry: float = -sy
-        rz: float = -sz
-        x_axis = OpenMaya.MVector(x_axis.x * rx, x_axis.y * ry, x_axis.z * rz)
-        y_axis = OpenMaya.MVector(y_axis.x * rx, y_axis.y * ry, y_axis.z * rz)
-        z_axis = OpenMaya.MVector(z_axis.x * rx, z_axis.y * ry, z_axis.z * rz)
-
-    px: float = world_matrix[12] * sx
-    py: float = world_matrix[13] * sy
-    pz: float = world_matrix[14] * sz
-
-    return OpenMaya.MMatrix(
-        [
-            [x_axis.x, x_axis.y, x_axis.z, 0.0],
-            [y_axis.x, y_axis.y, y_axis.z, 0.0],
-            [z_axis.x, z_axis.y, z_axis.z, 0.0],
-            [px, py, pz, 1.0],
-        ]
-    )
-
-
 def _filter_top_level_transforms(nodes: list[str]) -> list[str]:
     """Filters out descendant transforms when an ancestor is also selected.
 
@@ -2235,77 +2139,6 @@ def _filter_top_level_transforms(nodes: list[str]) -> list[str]:
             roots.append(node)
 
     return roots
-
-
-def _set_world_matrix_unlocked(
-    node: str,
-    matrix: OpenMaya.MMatrix,
-) -> None:
-    """Applies a world matrix to a transform while preserving attribute locks.
-
-    Args:
-        node (str): Target transform DAG path.
-        matrix (OpenMaya.MMatrix): World matrix to apply.
-    """
-    attrs: tuple[str, ...] = (
-        "tx",
-        "ty",
-        "tz",
-        "rx",
-        "ry",
-        "rz",
-        "sx",
-        "sy",
-        "sz",
-    )
-    locked: list[str] = []
-    for attr in attrs:
-        plug: str = f"{node}.{attr}"
-        if cmds.getAttr(plug, lock=True):
-            cmds.setAttr(plug, lock=False)
-            locked.append(plug)
-
-    try:
-        cmds.xform(
-            node,
-            matrix=[matrix[i] for i in range(16)],
-            worldSpace=True,
-        )
-    finally:
-        for plug in locked:
-            cmds.setAttr(plug, lock=True)
-
-
-def _reset_local_transform_unlocked(node: str) -> None:
-    """Resets a transform's local TRS to identity while preserving locks.
-
-    Args:
-        node (str): Target transform DAG path.
-    """
-    defaults: tuple[tuple[str, float], ...] = (
-        ("tx", 0.0),
-        ("ty", 0.0),
-        ("tz", 0.0),
-        ("rx", 0.0),
-        ("ry", 0.0),
-        ("rz", 0.0),
-        ("sx", 1.0),
-        ("sy", 1.0),
-        ("sz", 1.0),
-    )
-    locked: list[str] = []
-    for attr, _ in defaults:
-        plug: str = f"{node}.{attr}"
-        if cmds.getAttr(plug, lock=True):
-            cmds.setAttr(plug, lock=False)
-            locked.append(plug)
-
-    try:
-        for attr, value in defaults:
-            cmds.setAttr(f"{node}.{attr}", value)
-    finally:
-        for plug in locked:
-            cmds.setAttr(plug, lock=True)
 
 
 def _collect_transform_pairs(
@@ -2427,7 +2260,7 @@ def _mirror_curve_cvs(
     sx: float
     sy: float
     sz: float
-    sx, sy, sz = _mirror_signs(across)
+    sx, sy, sz = dcc.space.mirror_signs(across)
 
     src_fn: OpenMaya.MFnNurbsCurve = OpenMaya.MFnNurbsCurve(
         dcc.node.to_dag_path(src_shape)
@@ -2488,11 +2321,10 @@ def mirror_controller(
     for src_node, dup_node in transform_pairs:
         src_uuid: str = cmds.ls(src_node, uuid=True)[0]
         dup_uuid: str = cmds.ls(dup_node, uuid=True)[0]
-        raw_mat: list[float] = cmds.xform(
-            src_node, query=True, matrix=True, worldSpace=True
-        )
-        mirrored_mat: OpenMaya.MMatrix = _compute_mirrored_matrix(
-            OpenMaya.MMatrix(raw_mat), across=across, behavior=behavior
+        mirrored_mat: OpenMaya.MMatrix = dcc.space.mirror_matrix(
+            dcc.space.get_world_matrix(src_node),
+            across=across,
+            behavior=behavior,
         )
         node_records.append((src_uuid, dup_uuid, mirrored_mat))
 
@@ -2548,19 +2380,22 @@ def mirror_controller(
             )
 
         offset_null = cmds.ls(offset_null, long=True)[0]
-        _set_world_matrix_unlocked(offset_null, node_records[0][2])
+        dcc.space.set_world_matrix(offset_null, node_records[0][2])
         cmds.parent(dup_root_path, offset_null)
+
         dup_root_path = cmds.ls(node_records[0][1], long=True)[0]
-        _reset_local_transform_unlocked(dup_root_path)
+        dcc.space.reset_transform(dup_root_path)
+
         result_root_uuid = cmds.ls(offset_null, uuid=True)[0]
 
         for _, dup_uuid, target_mat in node_records[1:]:
             dup_path = cmds.ls(dup_uuid, long=True)[0]
-            _set_world_matrix_unlocked(dup_path, target_mat)
+            dcc.space.set_world_matrix(dup_path, target_mat)
+
     else:
         for _, dup_uuid, target_mat in node_records:
             dup_path = cmds.ls(dup_uuid, long=True)[0]
-            _set_world_matrix_unlocked(dup_path, target_mat)
+            dcc.space.set_world_matrix(dup_path, target_mat)
 
     # Mirror curve CV positions in world space after transforms are finalized.
     for src_shape_uuid, dup_shape_uuid in curve_records:

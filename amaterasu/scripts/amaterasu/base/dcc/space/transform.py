@@ -27,6 +27,18 @@ from maya.api import OpenMaya
 from amaterasu.base.dcc.node.dag import to_dag_path
 from amaterasu.base.dcc.space.matrix import extract_rotation
 
+_TRS_DEFAULTS: tuple[tuple[str, float], ...] = (
+    ("tx", 0.0),
+    ("ty", 0.0),
+    ("tz", 0.0),
+    ("rx", 0.0),
+    ("ry", 0.0),
+    ("rz", 0.0),
+    ("sx", 1.0),
+    ("sy", 1.0),
+    ("sz", 1.0),
+)
+
 
 def get_world_position(node: str) -> OpenMaya.MVector:
     """Returns the world-space translation of a DAG node.
@@ -65,3 +77,75 @@ def get_world_rotation(node: str) -> OpenMaya.MMatrix:
         OpenMaya.MMatrix: World-space rotation matrix without scale or shear.
     """
     return extract_rotation(to_dag_path(node).inclusiveMatrix())
+
+
+def get_world_matrix(node: str) -> OpenMaya.MMatrix:
+    """Returns the inclusive world transformation matrix of a DAG node.
+
+    Args:
+        node (str): Node name or DAG path.
+
+    Returns:
+        OpenMaya.MMatrix: World-space 4x4 transformation matrix.
+    """
+    return to_dag_path(node).inclusiveMatrix()  # type:ignore
+
+
+def set_world_matrix(
+    node: str,
+    matrix: OpenMaya.MMatrix,
+    preserve_locks: bool = True,
+) -> None:
+    """Applies a world-space transformation matrix to a DAG node.
+
+    Args:
+        node (str): Target transform name or DAG path.
+        matrix (OpenMaya.MMatrix): World-space 4x4 matrix to apply.
+        preserve_locks (bool, optional): True to temporarily unlock locked TRS
+            attributes during assignment and restore them afterward.
+            Defaults to True.
+    """
+    locked: list[str] = []
+    if preserve_locks:
+        for attr, _ in _TRS_DEFAULTS:
+            plug: str = f"{node}.{attr}"
+            if cmds.getAttr(plug, lock=True):
+                cmds.setAttr(plug, lock=False)
+                locked.append(plug)
+
+    try:
+        cmds.xform(
+            node,
+            matrix=[matrix[i] for i in range(16)],  # type:ignore
+            worldSpace=True,
+        )
+
+    finally:
+        for plug in locked:
+            cmds.setAttr(plug, lock=True)
+
+
+def reset_transform(node: str, preserve_locks: bool = True) -> None:
+    """Resets a transform node's local TRS channels to identity.
+
+    Args:
+        node (str): Target transform name or DAG path.
+        preserve_locks (bool, optional): True to temporarily unlock locked TRS
+            attributes during reset and restore them afterward.
+            Defaults to True.
+    """
+    locked: list[str] = []
+    if preserve_locks:
+        for attr, _ in _TRS_DEFAULTS:
+            plug: str = f"{node}.{attr}"
+            if cmds.getAttr(plug, lock=True):
+                cmds.setAttr(plug, lock=False)
+                locked.append(plug)
+
+    try:
+        for attr, value in _TRS_DEFAULTS:
+            cmds.setAttr(f"{node}.{attr}", value)
+
+    finally:
+        for plug in locked:
+            cmds.setAttr(plug, lock=True)
