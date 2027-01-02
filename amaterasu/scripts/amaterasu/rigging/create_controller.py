@@ -72,8 +72,6 @@ ORIENTATION_WORLD: int = 0
 ORIENTATION_TARGET: int = 1
 ORIENTATION_MODES: tuple[str, ...] = ("World", "Target")
 
-MIRROR_PLANES: tuple[str, ...] = ("XY", "YZ", "XZ")
-
 UTILITY_ICON_SIZE: QtCore.QSize = QtCore.QSize(24, 24)
 QUICK_SCALE_FACTOR: float = 1.1
 
@@ -86,6 +84,11 @@ ICON_ROTATE_Z: str = "a_rotate_z.png"
 COLOR_MODE_INDEX: int = 0
 COLOR_MODE_RGB: int = 1
 COLOR_MODES: tuple[str, ...] = ("Index", "RGB")
+
+MIRROR_PLANES: tuple[str, ...] = ("XY", "YZ", "XZ")
+MIRROR_FUNCTION_BEHAVIOR: int = 0
+MIRROR_FUNCTION_ORIENTATION: int = 1
+MIRROR_FUNCTIONS: tuple[str, ...] = ("Behavior", "Orientation")
 
 
 class Settings(framework.ToolSettings):
@@ -120,6 +123,8 @@ class Settings(framework.ToolSettings):
             color in [0.0, 1.0] range.
         mirror_across (framework.Variant[int]): The mirror plane index
             (0: XY, 1: YZ, 2: XZ).
+        mirror_function (framework.Variant[int]): The mirror function index
+            (0: Behavior, 1: Orientation).
         mirror_search (framework.Variant[str]): Substring to search for when
             resolving or naming mirrored controllers.
         mirror_replace (framework.Variant[str]): Replacement substring when
@@ -145,6 +150,9 @@ class Settings(framework.ToolSettings):
         [1.0, 0.0, 0.0]
     )
     mirror_across: framework.Variant[int] = framework.Variant(1)
+    mirror_function: framework.Variant[int] = framework.Variant(
+        MIRROR_FUNCTION_BEHAVIOR
+    )
     mirror_search: framework.Variant[str] = framework.Variant("_L_")
     mirror_replace: framework.Variant[str] = framework.Variant("_R_")
 
@@ -935,7 +943,7 @@ class OutlinerColorWidget(QtWidgets.QWidget):
 
 
 class MirrorControllerWidget(QtWidgets.QWidget):
-    """Widget for mirroring controller curve shapes across a world plane.
+    """Widget for mirroring controller hierarchies across a world plane.
 
     Attributes:
         apply_requested (QtCore.Signal): Emitted when the mirror button is
@@ -970,6 +978,10 @@ class MirrorControllerWidget(QtWidgets.QWidget):
         self.__across.addItems(MIRROR_PLANES)
         form_layout.addRow(widgets.FormLabel("Across"), self.__across)
 
+        self.__function: QtWidgets.QComboBox = QtWidgets.QComboBox(self)
+        self.__function.addItems(MIRROR_FUNCTIONS)
+        form_layout.addRow(widgets.FormLabel("Function"), self.__function)
+
         self.__search: QtWidgets.QLineEdit = QtWidgets.QLineEdit(self)
         form_layout.addRow(widgets.FormLabel("Search"), self.__search)
 
@@ -977,7 +989,7 @@ class MirrorControllerWidget(QtWidgets.QWidget):
         form_layout.addRow(widgets.FormLabel("Replace"), self.__replace)
 
         button: QtWidgets.QPushButton = QtWidgets.QPushButton(
-            "Mirror Shape", self
+            "Mirror Controller", self
         )
         button.clicked.connect(self.apply_requested.emit)
         main_layout.addWidget(button)
@@ -997,6 +1009,22 @@ class MirrorControllerWidget(QtWidgets.QWidget):
             value (int): The mirror plane index to select.
         """
         self.__across.setCurrentIndex(value)
+
+    def function(self) -> int:
+        """Returns the selected mirror function index.
+
+        Returns:
+            int: The mirror function index (0: Behavior, 1: Orientation).
+        """
+        return self.__function.currentIndex()
+
+    def set_function(self, value: int) -> None:
+        """Sets the mirror function index.
+
+        Args:
+            value (int): The mirror function index to select.
+        """
+        self.__function.setCurrentIndex(value)
 
     def search(self) -> str:
         """Returns the search substring for resolving mirrored names.
@@ -1362,6 +1390,10 @@ class MainWindow(framework.ToolWindow[Settings]):
             setter=self.__mirror_widget.set_across,
             getter=self.__mirror_widget.across,
         )
+        settings.mirror_function.bind(
+            setter=self.__mirror_widget.set_function,
+            getter=self.__mirror_widget.function,
+        )
         settings.mirror_search.bind(
             setter=self.__mirror_widget.set_search,
             getter=self.__mirror_widget.search,
@@ -1726,14 +1758,32 @@ class MainWindow(framework.ToolWindow[Settings]):
 
     @dcc.undo
     def apply_mirror(self) -> None:
-        """Mirrors selected controller shapes across the configured plane.
-
-        TODO:
-            Implement world-space curve mirroring (Replace Target / Create New)
-            using amaterasu.base.dcc.curve.
-        """
+        """Mirrors selected controller hierarchies across the chosen plane."""
         self.save_settings()
-        _logger.warning("Mirror Shape is not implemented yet.")
+
+        selection: list[str] = cmds.ls(
+            selection=True, type="transform", long=True
+        )
+        if not selection:
+            _logger.error("Select at least one controller to mirror.")
+            return
+
+        settings: Settings = self.tool_settings()
+        created: list[str] = mirror_controllers(
+            selection=selection,
+            across=settings.mirror_across.value(),
+            behavior=(
+                settings.mirror_function.value() == MIRROR_FUNCTION_BEHAVIOR
+            ),
+            search=settings.mirror_search.value(),
+            replace=settings.mirror_replace.value(),
+        )
+        if not created:
+            _logger.error("Could not mirror the selected controllers.")
+            return
+
+        cmds.select(*created, replace=True)
+        _logger.info("Done.")
 
 
 def _build_preset_icon(
@@ -2086,6 +2136,480 @@ def create_controllers_from_selection(
         )
         if controller:
             created.append(controller)
+
+    return created
+
+
+def _mirror_signs(across: int) -> tuple[float, float, float]:
+    """Returns axis reflection signs for the specified world mirror plane.
+
+    Args:
+        across (int): Mirror plane index (0: XY, 1: YZ, 2: XZ).
+
+    Returns:
+        tuple[float, float, float]: Reflection multipliers (sx, sy, sz).
+    """
+    if across == 0:
+        return (1.0, 1.0, -1.0)
+    if across == 2:
+        return (1.0, -1.0, 1.0)
+    return (-1.0, 1.0, 1.0)
+
+
+def _compute_mirrored_matrix(
+    world_matrix: OpenMaya.MMatrix,
+    across: int,
+    behavior: bool,
+) -> OpenMaya.MMatrix:
+    """Computes a right-handed mirrored world matrix without negative scale.
+
+    Args:
+        world_matrix (OpenMaya.MMatrix): Source node world matrix.
+        across (int): Mirror plane index (0: XY, 1: YZ, 2: XZ).
+        behavior (bool): True for Behavior mirroring (axis flip preserving
+            right-handedness), False for Orientation mirroring (world rotation
+            preserved).
+
+    Returns:
+        OpenMaya.MMatrix: Orthonormal mirrored world transformation matrix.
+    """
+    sx: float
+    sy: float
+    sz: float
+    sx, sy, sz = _mirror_signs(across)
+
+    x_axis: OpenMaya.MVector = OpenMaya.MVector(
+        world_matrix[0], world_matrix[1], world_matrix[2]
+    ).normal()
+    y_axis: OpenMaya.MVector = OpenMaya.MVector(
+        world_matrix[4], world_matrix[5], world_matrix[6]
+    ).normal()
+    z_axis: OpenMaya.MVector = (x_axis ^ y_axis).normal()
+    y_axis = (z_axis ^ x_axis).normal()
+
+    if behavior:
+        rx: float = -sx
+        ry: float = -sy
+        rz: float = -sz
+        x_axis = OpenMaya.MVector(x_axis.x * rx, x_axis.y * ry, x_axis.z * rz)
+        y_axis = OpenMaya.MVector(y_axis.x * rx, y_axis.y * ry, y_axis.z * rz)
+        z_axis = OpenMaya.MVector(z_axis.x * rx, z_axis.y * ry, z_axis.z * rz)
+
+    px: float = world_matrix[12] * sx
+    py: float = world_matrix[13] * sy
+    pz: float = world_matrix[14] * sz
+
+    return OpenMaya.MMatrix(
+        [
+            [x_axis.x, x_axis.y, x_axis.z, 0.0],
+            [y_axis.x, y_axis.y, y_axis.z, 0.0],
+            [z_axis.x, z_axis.y, z_axis.z, 0.0],
+            [px, py, pz, 1.0],
+        ]
+    )
+
+
+def _filter_top_level_transforms(nodes: list[str]) -> list[str]:
+    """Filters out descendant transforms when an ancestor is also selected.
+
+    Args:
+        nodes (list[str]): Full DAG paths of selected transform nodes.
+
+    Returns:
+        list[str]: Top-level transform DAG paths preserving selection order.
+    """
+    unique: list[str] = list(dict.fromkeys(nodes))
+    node_set: set[str] = set(unique)
+    roots: list[str] = []
+
+    for node in unique:
+        parts: list[str] = node.split("|")
+        has_selected_ancestor: bool = False
+        for idx in range(2, len(parts)):
+            ancestor: str = "|".join(parts[:idx])
+            if ancestor in node_set:
+                has_selected_ancestor = True
+                break
+
+        if not has_selected_ancestor:
+            roots.append(node)
+
+    return roots
+
+
+def _set_world_matrix_unlocked(
+    node: str,
+    matrix: OpenMaya.MMatrix,
+) -> None:
+    """Applies a world matrix to a transform while preserving attribute locks.
+
+    Args:
+        node (str): Target transform DAG path.
+        matrix (OpenMaya.MMatrix): World matrix to apply.
+    """
+    attrs: tuple[str, ...] = (
+        "tx",
+        "ty",
+        "tz",
+        "rx",
+        "ry",
+        "rz",
+        "sx",
+        "sy",
+        "sz",
+    )
+    locked: list[str] = []
+    for attr in attrs:
+        plug: str = f"{node}.{attr}"
+        if cmds.getAttr(plug, lock=True):
+            cmds.setAttr(plug, lock=False)
+            locked.append(plug)
+
+    try:
+        cmds.xform(
+            node,
+            matrix=[matrix[i] for i in range(16)],
+            worldSpace=True,
+        )
+    finally:
+        for plug in locked:
+            cmds.setAttr(plug, lock=True)
+
+
+def _reset_local_transform_unlocked(node: str) -> None:
+    """Resets a transform's local TRS to identity while preserving locks.
+
+    Args:
+        node (str): Target transform DAG path.
+    """
+    defaults: tuple[tuple[str, float], ...] = (
+        ("tx", 0.0),
+        ("ty", 0.0),
+        ("tz", 0.0),
+        ("rx", 0.0),
+        ("ry", 0.0),
+        ("rz", 0.0),
+        ("sx", 1.0),
+        ("sy", 1.0),
+        ("sz", 1.0),
+    )
+    locked: list[str] = []
+    for attr, _ in defaults:
+        plug: str = f"{node}.{attr}"
+        if cmds.getAttr(plug, lock=True):
+            cmds.setAttr(plug, lock=False)
+            locked.append(plug)
+
+    try:
+        for attr, value in defaults:
+            cmds.setAttr(f"{node}.{attr}", value)
+    finally:
+        for plug in locked:
+            cmds.setAttr(plug, lock=True)
+
+
+def _collect_transform_pairs(
+    src_node: str,
+    dup_node: str,
+) -> list[tuple[str, str]]:
+    """Collects paired source and duplicated transforms in top-down order.
+
+    Args:
+        src_node (str): Source transform DAG path.
+        dup_node (str): Duplicated transform DAG path.
+
+    Returns:
+        list[tuple[str, str]]: Ordered list of (src_path, dup_path) tuples.
+    """
+    pairs: list[tuple[str, str]] = [(src_node, dup_node)]
+
+    src_children: list[str] = [
+        child
+        for child in (
+            cmds.listRelatives(src_node, children=True, fullPath=True) or []
+        )
+        if cmds.nodeType(child) == "transform"
+    ]
+    dup_children: list[str] = [
+        child
+        for child in (
+            cmds.listRelatives(dup_node, children=True, fullPath=True) or []
+        )
+        if cmds.nodeType(child) == "transform"
+    ]
+
+    for src_child, dup_child in zip(src_children, dup_children):
+        pairs.extend(_collect_transform_pairs(src_child, dup_child))
+
+    return pairs
+
+
+def _resolve_mirrored_parent(
+    src_root: str,
+    search: str,
+    replace: str,
+) -> str | None:
+    """Finds a matching mirrored parent node if one exists in the scene.
+
+    Args:
+        src_root (str): Full DAG path of the source root transform.
+        search (str): Search substring for side replacement.
+        replace (str): Replacement substring for side replacement.
+
+    Returns:
+        str | None: Full DAG path of the mirrored parent if found, or None to
+            keep the original parent.
+    """
+    if not search or search == replace:
+        return None
+
+    parents: list[str] = (
+        cmds.listRelatives(src_root, parent=True, fullPath=True) or []
+    )
+    if not parents:
+        return None
+
+    parent_short: str = parents[0].split("|")[-1]
+    if search not in parent_short:
+        return None
+
+    candidate_name: str = parent_short.replace(search, replace)
+    matches: list[str] = cmds.ls(candidate_name, type="transform", long=True)
+    if len(matches) == 1:
+        return matches[0]
+
+    return None
+
+
+def _rename_by_pattern(
+    node: str,
+    source_name: str,
+    search: str,
+    replace: str,
+) -> str:
+    """Renames a node by replacing the search substring in the source name.
+
+    Args:
+        node (str): Target node DAG path.
+        source_name (str): Short name of the original source node.
+        search (str): Substring to search for.
+        replace (str): Replacement substring.
+
+    Returns:
+        str: Full DAG path of the node after optional renaming.
+    """
+    if not search or search == replace:
+        return node
+
+    if search not in source_name:
+        return node
+
+    new_name: str = source_name.replace(search, replace)
+    if not new_name or new_name == source_name:
+        return node
+
+    renamed: str = cmds.rename(node, new_name)
+    return cmds.ls(renamed, long=True)[0]
+
+
+def _mirror_curve_cvs(
+    src_shape: str,
+    dst_shape: str,
+    across: int,
+) -> None:
+    """Copies and mirrors world-space CV positions from source to target curve.
+
+    Args:
+        src_shape (str): Full DAG path of the source nurbsCurve shape.
+        dst_shape (str): Full DAG path of the destination nurbsCurve shape.
+        across (int): Mirror plane index (0: XY, 1: YZ, 2: XZ).
+    """
+    sx: float
+    sy: float
+    sz: float
+    sx, sy, sz = _mirror_signs(across)
+
+    src_fn: OpenMaya.MFnNurbsCurve = OpenMaya.MFnNurbsCurve(
+        dcc.node.to_dag_path(src_shape)
+    )
+    dst_fn: OpenMaya.MFnNurbsCurve = OpenMaya.MFnNurbsCurve(
+        dcc.node.to_dag_path(dst_shape)
+    )
+
+    src_cvs: OpenMaya.MPointArray = src_fn.cvPositions(OpenMaya.MSpace.kWorld)
+    mirrored_cvs: OpenMaya.MPointArray = OpenMaya.MPointArray()
+    for pt in src_cvs:
+        mirrored_cvs.append(
+            OpenMaya.MPoint(pt.x * sx, pt.y * sy, pt.z * sz, pt.w)
+        )
+
+    dst_fn.setCVPositions(mirrored_cvs, OpenMaya.MSpace.kWorld)
+    dst_fn.updateCurve()
+
+
+def mirror_controller(
+    root: str,
+    across: int = 1,
+    behavior: bool = True,
+    search: str = "_L_",
+    replace: str = "_R_",
+) -> str:
+    """Mirrors a controller hierarchy across a world plane without OPM.
+
+    When mirroring in Behavior mode on a directly selected controller transform
+    that contains NURBS curve shapes, an offset null transform is automatically
+    inserted above the mirrored controller so its local channels stay zeroed.
+
+    Args:
+        root (str): Full DAG path of the source root transform.
+        across (int, optional): Mirror plane index (0: XY, 1: YZ, 2: XZ).
+            Defaults to 1.
+        behavior (bool, optional): True for Behavior mirroring, False for
+            Orientation mirroring. Defaults to True.
+        search (str, optional): Substring to replace in mirrored node names.
+            Defaults to "_L_".
+        replace (str, optional): Replacement substring for mirrored node names.
+            Defaults to "_R_".
+
+    Returns:
+        str: Full DAG path of the top-level mirrored transform node.
+    """
+    src_root: str = cmds.ls(root, long=True)[0]
+    dup_root: str = cmds.duplicate(src_root, returnRootsOnly=True)[0]
+    dup_root = cmds.ls(dup_root, long=True)[0]
+
+    transform_pairs: list[tuple[str, str]] = _collect_transform_pairs(
+        src_root, dup_root
+    )
+
+    # Record mirrored target matrices and curve shape UUID pairs up front.
+    node_records: list[tuple[str, str, OpenMaya.MMatrix]] = []
+    curve_records: list[tuple[str, str]] = []
+    for src_node, dup_node in transform_pairs:
+        src_uuid: str = cmds.ls(src_node, uuid=True)[0]
+        dup_uuid: str = cmds.ls(dup_node, uuid=True)[0]
+        raw_mat: list[float] = cmds.xform(
+            src_node, query=True, matrix=True, worldSpace=True
+        )
+        mirrored_mat: OpenMaya.MMatrix = _compute_mirrored_matrix(
+            OpenMaya.MMatrix(raw_mat), across=across, behavior=behavior
+        )
+        node_records.append((src_uuid, dup_uuid, mirrored_mat))
+
+        src_shapes: list[str] = dcc.curve.resolve_curves([src_node])
+        dup_shapes: list[str] = dcc.curve.resolve_curves([dup_node])
+        for src_shape, dup_shape in zip(src_shapes, dup_shapes):
+            curve_records.append(
+                (
+                    cmds.ls(src_shape, uuid=True)[0],
+                    cmds.ls(dup_shape, uuid=True)[0],
+                )
+            )
+
+    # Reparent under mirrored parent if a matching opposite parent exists.
+    mirrored_parent: str | None = _resolve_mirrored_parent(
+        src_root, search, replace
+    )
+    if mirrored_parent:
+        dup_root_uuid: str = node_records[0][1]
+        current_dup_root: str = cmds.ls(dup_root_uuid, long=True)[0]
+        cmds.parent(current_dup_root, mirrored_parent)
+
+    # Rename duplicated transforms bottom-up to preserve DAG hierarchy.
+    for src_uuid, dup_uuid, _ in reversed(node_records):
+        src_path: str = cmds.ls(src_uuid, long=True)[0]
+        src_short: str = src_path.split("|")[-1]
+        dup_path: str = cmds.ls(dup_uuid, long=True)[0]
+        dup_path = _rename_by_pattern(dup_path, src_short, search, replace)
+        dcc.node.normalize_shape_name(dup_path)
+
+    # Insert an offset null above directly selected curve roots in Behavior mode.
+    root_has_curves: bool = bool(dcc.curve.resolve_curves([src_root]))
+    result_root_uuid: str = node_records[0][1]
+
+    if behavior and root_has_curves:
+        dup_root_path: str = cmds.ls(node_records[0][1], long=True)[0]
+        dup_root_short: str = dup_root_path.split("|")[-1]
+        dup_parents: list[str] = (
+            cmds.listRelatives(dup_root_path, parent=True, fullPath=True) or []
+        )
+        if dup_parents:
+            offset_null: str = cmds.createNode(
+                "transform",
+                name=f"{dup_root_short}Offset0_null",
+                parent=dup_parents[0],
+                skipSelect=True,
+            )
+        else:
+            offset_null = cmds.createNode(
+                "transform",
+                name=f"{dup_root_short}Offset0_null",
+                skipSelect=True,
+            )
+
+        offset_null = cmds.ls(offset_null, long=True)[0]
+        _set_world_matrix_unlocked(offset_null, node_records[0][2])
+        cmds.parent(dup_root_path, offset_null)
+        dup_root_path = cmds.ls(node_records[0][1], long=True)[0]
+        _reset_local_transform_unlocked(dup_root_path)
+        result_root_uuid = cmds.ls(offset_null, uuid=True)[0]
+
+        for _, dup_uuid, target_mat in node_records[1:]:
+            dup_path = cmds.ls(dup_uuid, long=True)[0]
+            _set_world_matrix_unlocked(dup_path, target_mat)
+    else:
+        for _, dup_uuid, target_mat in node_records:
+            dup_path = cmds.ls(dup_uuid, long=True)[0]
+            _set_world_matrix_unlocked(dup_path, target_mat)
+
+    # Mirror curve CV positions in world space after transforms are finalized.
+    for src_shape_uuid, dup_shape_uuid in curve_records:
+        src_shape_path: str = cmds.ls(src_shape_uuid, long=True)[0]
+        dup_shape_path: str = cmds.ls(dup_shape_uuid, long=True)[0]
+        _mirror_curve_cvs(src_shape_path, dup_shape_path, across=across)
+
+    return cmds.ls(result_root_uuid, long=True)[0]
+
+
+def mirror_controllers(
+    selection: list[str],
+    across: int = 1,
+    behavior: bool = True,
+    search: str = "_L_",
+    replace: str = "_R_",
+) -> list[str]:
+    """Mirrors selected controller hierarchies across a world plane.
+
+    Args:
+        selection (list[str]): Selected transform node names or DAG paths.
+        across (int, optional): Mirror plane index (0: XY, 1: YZ, 2: XZ).
+            Defaults to 1.
+        behavior (bool, optional): True for Behavior mirroring, False for
+            Orientation mirroring. Defaults to True.
+        search (str, optional): Substring to replace in mirrored node names.
+            Defaults to "_L_".
+        replace (str, optional): Replacement substring for mirrored node names.
+            Defaults to "_R_".
+
+    Returns:
+        list[str]: Full DAG paths of the created top-level mirrored transforms.
+    """
+    long_nodes: list[str] = cmds.ls(*selection, type="transform", long=True)
+    roots: list[str] = _filter_top_level_transforms(long_nodes)
+    if not roots:
+        return []
+
+    created: list[str] = []
+    for root in roots:
+        mirrored: str = mirror_controller(
+            root=root,
+            across=across,
+            behavior=behavior,
+            search=search,
+            replace=replace,
+        )
+        if mirrored:
+            created.append(mirrored)
 
     return created
 
