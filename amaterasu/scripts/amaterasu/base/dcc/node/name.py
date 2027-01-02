@@ -20,7 +20,9 @@
 """Utilities for managing and normalizing Maya node names."""
 
 from __future__ import annotations
+
 from maya import cmds
+
 from amaterasu.base import utils
 
 
@@ -190,3 +192,56 @@ def get_namespace_group(nodes: list[str]) -> dict[str, list[str]]:
         result[namespace].append(node)
 
     return result
+
+
+def extract_base_name(node: str) -> str:
+    """Extracts the short base name from a DAG path or namespaced node.
+
+    Strips leading DAG hierarchy paths, namespaces, and any suffix starting
+    from the first underscore.
+
+    Args:
+        node (str): The full or partial node name.
+
+    Returns:
+        str: The extracted base name prefix.
+    """
+    short_name: str = node.split("|")[-1].split(":")[-1]
+    return short_name.split("_")[0]
+
+
+def rename_by_pattern(
+    node: str,
+    search: str,
+    replace: str,
+    source_name: str | None = None,
+) -> str:
+    """Renames a node by replacing a search substring in its name.
+
+    Args:
+        node (str): Target node name or DAG path.
+        search (str): Substring to search for.
+        replace (str): Replacement substring.
+        source_name (str | None, optional): Reference short name to perform
+            the replacement on instead of the node's current short name
+            (useful after duplication appends numeric suffixes).
+            Defaults to None.
+
+    Returns:
+        str: Full DAG path of the node after optional renaming.
+    """
+    resolved: str = cmds.ls(node, long=True)[0]
+    if not search or search == replace:
+        return resolved
+
+    current_short: str = resolved.split("|")[-1]
+    base_name: str = source_name if source_name is not None else current_short
+    if search not in base_name:
+        return resolved
+
+    new_name: str = base_name.replace(search, replace)
+    if not new_name or new_name == current_short:
+        return resolved
+
+    renamed: str = cmds.rename(resolved, new_name)
+    return cmds.ls(renamed, long=True)[0]

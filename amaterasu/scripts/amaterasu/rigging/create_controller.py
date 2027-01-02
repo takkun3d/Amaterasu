@@ -2113,34 +2113,6 @@ def create_controllers_from_selection(
     return created
 
 
-def _filter_top_level_transforms(nodes: list[str]) -> list[str]:
-    """Filters out descendant transforms when an ancestor is also selected.
-
-    Args:
-        nodes (list[str]): Full DAG paths of selected transform nodes.
-
-    Returns:
-        list[str]: Top-level transform DAG paths preserving selection order.
-    """
-    unique: list[str] = list(dict.fromkeys(nodes))
-    node_set: set[str] = set(unique)
-    roots: list[str] = []
-
-    for node in unique:
-        parts: list[str] = node.split("|")
-        has_selected_ancestor: bool = False
-        for idx in range(2, len(parts)):
-            ancestor: str = "|".join(parts[:idx])
-            if ancestor in node_set:
-                has_selected_ancestor = True
-                break
-
-        if not has_selected_ancestor:
-            roots.append(node)
-
-    return roots
-
-
 def _collect_transform_pairs(
     src_node: str,
     dup_node: str,
@@ -2212,37 +2184,6 @@ def _resolve_mirrored_parent(
         return matches[0]
 
     return None
-
-
-def _rename_by_pattern(
-    node: str,
-    source_name: str,
-    search: str,
-    replace: str,
-) -> str:
-    """Renames a node by replacing the search substring in the source name.
-
-    Args:
-        node (str): Target node DAG path.
-        source_name (str): Short name of the original source node.
-        search (str): Substring to search for.
-        replace (str): Replacement substring.
-
-    Returns:
-        str: Full DAG path of the node after optional renaming.
-    """
-    if not search or search == replace:
-        return node
-
-    if search not in source_name:
-        return node
-
-    new_name: str = source_name.replace(search, replace)
-    if not new_name or new_name == source_name:
-        return node
-
-    renamed: str = cmds.rename(node, new_name)
-    return cmds.ls(renamed, long=True)[0]
 
 
 def _mirror_curve_cvs(
@@ -2351,8 +2292,14 @@ def mirror_controller(
     for src_uuid, dup_uuid, _ in reversed(node_records):
         src_path: str = cmds.ls(src_uuid, long=True)[0]
         src_short: str = src_path.split("|")[-1]
+
         dup_path: str = cmds.ls(dup_uuid, long=True)[0]
-        dup_path = _rename_by_pattern(dup_path, src_short, search, replace)
+        dup_path = dcc.node.rename_by_pattern(
+            dup_path,
+            search=search,
+            replace=replace,
+            source_name=src_short,
+        )
         dcc.node.normalize_shape_name(dup_path)
 
     # Insert an offset null above directly selected curve roots in Behavior mode.
@@ -2430,7 +2377,7 @@ def mirror_controllers(
         list[str]: Full DAG paths of the created top-level mirrored transforms.
     """
     long_nodes: list[str] = cmds.ls(*selection, type="transform", long=True)
-    roots: list[str] = _filter_top_level_transforms(long_nodes)
+    roots: list[str] = dcc.node.filter_root_nodes(long_nodes)
     if not roots:
         return []
 

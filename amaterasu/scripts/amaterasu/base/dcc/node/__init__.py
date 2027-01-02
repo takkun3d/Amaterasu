@@ -52,12 +52,14 @@ from amaterasu.base.dcc.node.history import (
     show_history,
 )
 from amaterasu.base.dcc.node.name import (
+    extract_base_name,
     get_namespace,
     get_namespace_group,
     get_namespaces,
     normalize_shading_engine_name,
     normalize_shape_name,
     remove_pasted_prefixes,
+    rename_by_pattern,
 )
 from amaterasu.base.dcc.node.outliner import (
     clear_outliner_color,
@@ -70,6 +72,7 @@ __all__: list[str] = [
     "clear_drawing_color",
     "clear_outliner_color",
     "delete_history",
+    "extract_base_name",
     "filter_root_nodes",
     "get_children",
     "get_namespace",
@@ -81,6 +84,7 @@ __all__: list[str] = [
     "normalize_shape_name",
     "remove_intermediate_objects",
     "remove_pasted_prefixes",
+    "rename_by_pattern",
     "set_display_local_axis",
     "set_drawing_index_color",
     "set_drawing_rgb_color",
