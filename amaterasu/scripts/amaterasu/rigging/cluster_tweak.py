@@ -26,8 +26,6 @@ from maya import cmds
 from amaterasu.base import dcc, framework, utils, widgets
 from amaterasu.base.qt import QtCore, QtWidgets
 
-from . import create_controller
-
 __product__: str = "Cluster Tweak"
 __version__: str = "1.20"
 _logger: utils.Logger = utils.get_logger(__product__)
@@ -154,20 +152,6 @@ class MainWindow(framework.ToolWindow[Settings]):
         _logger.info("Done.")
 
 
-# TODO: Consider moving to amaterasu.base (e.g., dcc.rig or dcc.node).
-def extract_base_name(node: str) -> str:
-    """Extracts the short base name from a DAG path or namespaced node.
-
-    Args:
-        node (str): The full or partial node name.
-
-    Returns:
-        str: The extracted base name prefix.
-    """
-    short_name: str = node.split("|")[-1].split(":")[-1]
-    return short_name.split("_")[0]
-
-
 def apply(
     guide: str,
     cluster_handle: str,
@@ -187,7 +171,7 @@ def apply(
     if not cmds.objExists(system_group):
         system_group = cmds.createNode("transform", name=system_group)
 
-    base_name: str = extract_base_name(guide)
+    base_name: str = dcc.node.extract_base_name(guide)
 
     parents: list[str] = cmds.listRelatives(guide, parent=True, path=True) or []
     guide_parent: str = parents[0] if parents else WORLD_DAG_PATH
@@ -199,8 +183,11 @@ def apply(
     )
     cmds.matchTransform(controller_space, guide)
 
-    cluster_ctrl: str = create_controller.Sphere().create(
-        "", base_name, "ctrl", 1.0, None, None, 0, controller_space
+    cluster_ctrl: str = dcc.curve.create_from_preset(
+        "sphere",
+        name=f"{base_name}_ctrl",
+        parent=controller_space,
+        radius=1.0,
     )
 
     cluster_space: str = cmds.createNode(
