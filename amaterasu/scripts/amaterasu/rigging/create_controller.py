@@ -42,7 +42,8 @@ ICON_SIZE: QtCore.QSize = QtCore.QSize(32, 32)
 GRID_SIZE: QtCore.QSize = QtCore.QSize(35, 35)
 TOOLBAR_ICON_SIZE: QtCore.QSize = QtCore.QSize(20, 20)
 FAVORITE_BADGE_SIZE: QtCore.QSize = QtCore.QSize(12, 12)
-COLOR_BUTTON_SIZE: QtCore.QSize = QtCore.QSize(68, 16)
+COLOR_BUTTON_SIZE: QtCore.QSize = QtCore.QSize(70, 16)
+COLOR_ACTION_BUTTON_SIZE: QtCore.QSize = QtCore.QSize(60, 20)
 DEFAULT_NAME: str = "controller"
 
 ICON_STAR_ON: str = "view/a_star_on.png"
@@ -82,6 +83,10 @@ ICON_ROTATE_X: str = "a_rotate_x.png"
 ICON_ROTATE_Y: str = "a_rotate_y.png"
 ICON_ROTATE_Z: str = "a_rotate_z.png"
 
+COLOR_MODE_INDEX: int = 0
+COLOR_MODE_RGB: int = 1
+COLOR_MODES: tuple[str, ...] = ("Index", "RGB")
+
 
 class Settings(framework.ToolSettings):
     """Settings for the Create Controller tool.
@@ -107,7 +112,11 @@ class Settings(framework.ToolSettings):
             transforms created above each controller.
         line_width (framework.Variant[float]): Viewport line width to apply to
             controller curves.
+        line_color_mode (framework.Variant[int]): Drawing color mode index
+            (0: Index, 1: RGB).
         line_color (framework.Variant[list[float]]): RGB wireframe override
+            color in [0.0, 1.0] range.
+        outliner_color (framework.Variant[list[float]]): RGB Outliner override
             color in [0.0, 1.0] range.
         mirror_across (framework.Variant[int]): The mirror plane index
             (0: XY, 1: YZ, 2: XZ).
@@ -128,8 +137,12 @@ class Settings(framework.ToolSettings):
     radius: framework.Variant[float] = framework.Variant(1.0)
     offset_count: framework.Variant[int] = framework.Variant(0)
     line_width: framework.Variant[float] = framework.Variant(2.0)
+    line_color_mode: framework.Variant[int] = framework.Variant(COLOR_MODE_RGB)
     line_color: framework.Variant[list[float]] = framework.Variant(
         [0.0, 0.275, 0.098]
+    )
+    outliner_color: framework.Variant[list[float]] = framework.Variant(
+        [1.0, 0.0, 0.0]
     )
     mirror_across: framework.Variant[int] = framework.Variant(1)
     mirror_search: framework.Variant[str] = framework.Variant("_L_")
@@ -713,15 +726,18 @@ class LineWidthWidget(QtWidgets.QWidget):
 
 
 class WireframeColorWidget(QtWidgets.QWidget):
-    """Widget for applying or clearing RGB wireframe colors on controllers.
+    """Widget for applying or clearing Index and RGB wireframe colors.
 
     Attributes:
-        apply_requested (QtCore.Signal): Emitted when the set color button is
+        index_selected (QtCore.Signal): Emitted with the Maya color index
+            (0-31) when an index palette button is clicked.
+        apply_requested (QtCore.Signal): Emitted when the RGB apply button is
             clicked.
-        clear_requested (QtCore.Signal): Emitted when the clear color button is
+        clear_requested (QtCore.Signal): Emitted when the remove button is
             clicked.
     """
 
+    index_selected: QtCore.Signal = QtCore.Signal(int)
     apply_requested: QtCore.Signal = QtCore.Signal()
     clear_requested: QtCore.Signal = QtCore.Signal()
 
@@ -742,32 +758,84 @@ class WireframeColorWidget(QtWidgets.QWidget):
 
         main_layout: QtWidgets.QVBoxLayout = QtWidgets.QVBoxLayout(self)
         main_layout.setContentsMargins(0, 0, 0, 0)
+        main_layout.setSpacing(4)
 
         form_layout: widgets.FormLayout = widgets.FormLayout(self)
         form_layout.setContentsMargins(0, 0, 0, 0)
         main_layout.addLayout(form_layout)
 
-        self.__color: widgets.ColorSelectButton = widgets.ColorSelectButton(
+        self.__mode: QtWidgets.QComboBox = QtWidgets.QComboBox(self)
+        self.__mode.addItems(COLOR_MODES)
+        form_layout.addRow(widgets.FormLabel("Drawing Color"), self.__mode)
+
+        self.__stack: widgets.AdaptiveStackedWidget = (
+            widgets.AdaptiveStackedWidget(self)
+        )
+        main_layout.addWidget(self.__stack)
+
+        # Page 0: Index Color
+        index_palette: widgets.IndexColorPalette = widgets.IndexColorPalette(
             self
         )
-        self.__color.setFixedSize(COLOR_BUTTON_SIZE)
-        form_layout.addRow(widgets.FormLabel("Line Color"), self.__color)
+        index_palette.index_selected.connect(self.index_selected.emit)
+        self.__stack.addWidget(index_palette)
 
-        button_layout: QtWidgets.QHBoxLayout = QtWidgets.QHBoxLayout()
-        button_layout.setContentsMargins(0, 0, 0, 0)
-        main_layout.addLayout(button_layout)
+        # Page 1: RGB Color
+        rgb_page: QtWidgets.QWidget = QtWidgets.QWidget(self)
+        rgb_page_layout: QtWidgets.QVBoxLayout = QtWidgets.QVBoxLayout(rgb_page)
+        rgb_page_layout.setContentsMargins(0, 0, 0, 0)
+        rgb_page_layout.setSpacing(4)
+
+        rgb_layout: QtWidgets.QHBoxLayout = QtWidgets.QHBoxLayout()
+        rgb_layout.setContentsMargins(0, 0, 0, 0)
+        rgb_page_layout.addLayout(rgb_layout)
+
+        self.__color: widgets.ColorSelectButton = widgets.ColorSelectButton(
+            rgb_page
+        )
+        self.__color.setFixedSize(COLOR_BUTTON_SIZE)
+        rgb_layout.addWidget(self.__color)
+        rgb_layout.addStretch(True)
 
         apply_button: QtWidgets.QPushButton = QtWidgets.QPushButton(
-            "Set Color", self
+            "Apply", rgb_page
         )
+        apply_button.setFixedSize(COLOR_ACTION_BUTTON_SIZE)
         apply_button.clicked.connect(self.apply_requested.emit)
-        button_layout.addWidget(apply_button)
+        rgb_layout.addWidget(apply_button)
 
         clear_button: QtWidgets.QPushButton = QtWidgets.QPushButton(
-            "Clear Color", self
+            "Remove", rgb_page
         )
+        clear_button.setFixedSize(COLOR_ACTION_BUTTON_SIZE)
         clear_button.clicked.connect(self.clear_requested.emit)
-        button_layout.addWidget(clear_button)
+        rgb_layout.addWidget(clear_button)
+
+        rgb_palette: widgets.ColorPalette = widgets.ColorPalette(
+            None, 8, rgb_page
+        )
+        rgb_palette.clicked.connect(self.__color.set_color)
+        rgb_page_layout.addWidget(rgb_palette)
+
+        self.__stack.addWidget(rgb_page)
+        self.__mode.currentIndexChanged.connect(self.__stack.setCurrentIndex)
+
+    def color_mode(self) -> int:
+        """Returns the selected drawing color mode index.
+
+        Returns:
+            int: The drawing color mode index (0: Index, 1: RGB).
+        """
+        return self.__mode.currentIndex()
+
+    def set_color_mode(self, value: int) -> None:
+        """Sets the drawing color mode index.
+
+        Args:
+            value (int): The drawing color mode index to select.
+        """
+        if 0 <= value < self.__mode.count():
+            self.__mode.setCurrentIndex(value)
 
     def color(self) -> list[float]:
         """Returns the configured RGB wireframe override color.
@@ -779,6 +847,86 @@ class WireframeColorWidget(QtWidgets.QWidget):
 
     def set_color(self, value: list[float]) -> None:
         """Sets the RGB wireframe override color.
+
+        Args:
+            value (list[float]): The RGB color values in [0.0, 1.0] range.
+        """
+        self.__color.set_color(value)
+
+
+class OutlinerColorWidget(QtWidgets.QWidget):
+    """Widget for applying or clearing RGB Outliner colors on nodes.
+
+    Attributes:
+        apply_requested (QtCore.Signal): Emitted when the apply button is
+            clicked.
+        clear_requested (QtCore.Signal): Emitted when the remove button is
+            clicked.
+    """
+
+    apply_requested: QtCore.Signal = QtCore.Signal()
+    clear_requested: QtCore.Signal = QtCore.Signal()
+
+    def __init__(
+        self,
+        parent: QtWidgets.QWidget | None = None,
+        flag: QtCore.Qt.WindowType = QtCore.Qt.WindowType.Widget,
+    ) -> None:
+        """Initializes the Outliner color widget.
+
+        Args:
+            parent (QtWidgets.QWidget | None, optional): The parent widget.
+                Defaults to None.
+            flag (QtCore.Qt.WindowType, optional): The Qt window flags.
+                Defaults to Widget.
+        """
+        super().__init__(parent, flag)
+
+        main_layout: QtWidgets.QVBoxLayout = QtWidgets.QVBoxLayout(self)
+        main_layout.setContentsMargins(0, 0, 0, 0)
+        main_layout.setSpacing(4)
+
+        main_layout.addWidget(QtWidgets.QLabel("Outliner Color", self))
+
+        rgb_layout: QtWidgets.QHBoxLayout = QtWidgets.QHBoxLayout()
+        rgb_layout.setContentsMargins(0, 0, 0, 0)
+        main_layout.addLayout(rgb_layout)
+
+        self.__color: widgets.ColorSelectButton = widgets.ColorSelectButton(
+            self
+        )
+        self.__color.setFixedSize(COLOR_BUTTON_SIZE)
+        rgb_layout.addWidget(self.__color)
+        rgb_layout.addStretch(True)
+
+        apply_button: QtWidgets.QPushButton = QtWidgets.QPushButton(
+            "Apply", self
+        )
+        apply_button.setFixedSize(COLOR_ACTION_BUTTON_SIZE)
+        apply_button.clicked.connect(self.apply_requested.emit)
+        rgb_layout.addWidget(apply_button)
+
+        clear_button: QtWidgets.QPushButton = QtWidgets.QPushButton(
+            "Remove", self
+        )
+        clear_button.setFixedSize(COLOR_ACTION_BUTTON_SIZE)
+        clear_button.clicked.connect(self.clear_requested.emit)
+        rgb_layout.addWidget(clear_button)
+
+        rgb_palette: widgets.ColorPalette = widgets.ColorPalette(None, 8, self)
+        rgb_palette.clicked.connect(self.__color.set_color)
+        main_layout.addWidget(rgb_palette)
+
+    def color(self) -> list[float]:
+        """Returns the configured RGB Outliner override color.
+
+        Returns:
+            list[float]: The RGB color values in [0.0, 1.0] range.
+        """
+        return list(self.__color.color())
+
+    def set_color(self, value: list[float]) -> None:
+        """Sets the RGB Outliner override color.
 
         Args:
             value (list[float]): The RGB color values in [0.0, 1.0] range.
@@ -1034,6 +1182,7 @@ class MainWindow(framework.ToolWindow[Settings]):
         self.__create_widget: CreateControllerWidget
         self.__line_width: LineWidthWidget
         self.__wireframe_color: WireframeColorWidget
+        self.__outliner_color: OutlinerColorWidget
         self.__mirror_widget: MirrorControllerWidget
 
     def _create_tab_page(
@@ -1120,8 +1269,15 @@ class MainWindow(framework.ToolWindow[Settings]):
         self.__line_width.apply_requested.connect(self.apply_line_width)
 
         self.__wireframe_color = WireframeColorWidget(parent)
+        self.__wireframe_color.index_selected.connect(self.apply_index_color)
         self.__wireframe_color.apply_requested.connect(self.apply_color)
         self.__wireframe_color.clear_requested.connect(self.apply_clear_color)
+
+        self.__outliner_color = OutlinerColorWidget(parent)
+        self.__outliner_color.apply_requested.connect(self.apply_outliner_color)
+        self.__outliner_color.clear_requested.connect(
+            self.apply_clear_outliner_color
+        )
 
         self.__mirror_widget = MirrorControllerWidget(parent)
         self.__mirror_widget.apply_requested.connect(self.apply_mirror)
@@ -1134,6 +1290,7 @@ class MainWindow(framework.ToolWindow[Settings]):
             self._create_tab_page(
                 self.__line_width,
                 self.__wireframe_color,
+                self.__outliner_color,
             ),
             "Edit",
         )
@@ -1189,9 +1346,17 @@ class MainWindow(framework.ToolWindow[Settings]):
             setter=self.__line_width.set_line_width,
             getter=self.__line_width.line_width,
         )
+        settings.line_color_mode.bind(
+            setter=self.__wireframe_color.set_color_mode,
+            getter=self.__wireframe_color.color_mode,
+        )
         settings.line_color.bind(
             setter=self.__wireframe_color.set_color,
             getter=self.__wireframe_color.color,
+        )
+        settings.outliner_color.bind(
+            setter=self.__outliner_color.set_color,
+            getter=self.__outliner_color.color,
         )
         settings.mirror_across.bind(
             setter=self.__mirror_widget.set_across,
@@ -1519,45 +1684,45 @@ class MainWindow(framework.ToolWindow[Settings]):
         _logger.info("Done.")
 
     @dcc.undo
+    def apply_index_color(self, index: int) -> None:
+        """Applies the selected Maya index color to selected nodes.
+
+        Args:
+            index (int): The Maya color index (0-31) to apply.
+        """
+        self.save_settings()
+        result: utils.Result = dcc.node.set_drawing_index_color(index)
+        result.log(_logger)
+
+    @dcc.undo
     def apply_color(self) -> None:
         """Applies the configured RGB wireframe color to selected nodes."""
         self.save_settings()
-
-        selection: list[str] = cmds.ls(
-            selection=True, type="transform", long=True
-        )
-        if not selection:
-            _logger.error("Select at least one controller to color.")
-            return
-
         color: list[float] = self.tool_settings().line_color.value()
-        for node in selection:
-            cmds.setAttr(f"{node}.overrideEnabled", True)
-            cmds.setAttr(f"{node}.overrideRGBColors", True)
-            cmds.setAttr(f"{node}.overrideColorRGB", *color, type="double3")
-
-        _logger.info("Done.")
+        result: utils.Result = dcc.node.set_drawing_rgb_color(color)
+        result.log(_logger)
 
     @dcc.undo
     def apply_clear_color(self) -> None:
-        """Disables wireframe color override on selected nodes and shapes."""
-        selection: list[str] = cmds.ls(
-            selection=True, type="transform", long=True
-        )
-        if not selection:
-            _logger.error("Select at least one controller to clear color.")
-            return
+        """Disables wireframe color override on selected nodes."""
+        self.save_settings()
+        result: utils.Result = dcc.node.clear_drawing_color()
+        result.log(_logger)
 
-        for node in selection:
-            cmds.setAttr(f"{node}.overrideEnabled", False)
-            shapes: list[str] = (
-                cmds.listRelatives(node, shapes=True, fullPath=True) or []
-            )
-            for shape in shapes:
-                if cmds.objExists(f"{shape}.overrideEnabled"):
-                    cmds.setAttr(f"{shape}.overrideEnabled", False)
+    @dcc.undo
+    def apply_outliner_color(self) -> None:
+        """Applies the configured RGB Outliner color to selected nodes."""
+        self.save_settings()
+        color: list[float] = self.tool_settings().outliner_color.value()
+        result: utils.Result = dcc.node.set_outliner_color(color)
+        result.log(_logger)
 
-        _logger.info("Done.")
+    @dcc.undo
+    def apply_clear_outliner_color(self) -> None:
+        """Clears Outliner color override on selected nodes."""
+        self.save_settings()
+        result: utils.Result = dcc.node.clear_outliner_color()
+        result.log(_logger)
 
     @dcc.undo
     def apply_mirror(self) -> None:
