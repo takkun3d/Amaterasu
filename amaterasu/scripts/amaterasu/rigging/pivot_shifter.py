@@ -26,8 +26,6 @@ from maya import cmds
 from amaterasu.base import dcc, framework, utils, widgets
 from amaterasu.base.qt import QtCore, QtWidgets
 
-from . import create_controller
-
 __product__: str = "Pivot Shifter"
 __version__: str = "1.20"
 _logger: utils.Logger = utils.get_logger(__product__)
@@ -137,20 +135,6 @@ class MainWindow(framework.ToolWindow[Settings]):
         _logger.info("Done.")
 
 
-# TODO: Consider moving to amaterasu.base (e.g., dcc.rig or dcc.node).
-def extract_base_name(node: str) -> str:
-    """Extracts the short base name from a DAG path or namespaced node.
-
-    Args:
-        node (str): The full or partial node name.
-
-    Returns:
-        str: The extracted base name prefix.
-    """
-    short_name: str = node.split("|")[-1].split(":")[-1]
-    return short_name.split("_")[0]
-
-
 # TODO: Consider moving to amaterasu.base (e.g., dcc.rig).
 def cancel_joint_orient(prefix: str, target: str, decompose_mtx: str) -> str:
     """Creates quaternion nodes to cancel out joint orientation.
@@ -243,7 +227,7 @@ def apply(
     """
     dcc.plugin.load(PLUGIN_NAME)
 
-    base_name: str = extract_base_name(guide)
+    base_name: str = dcc.node.extract_base_name(guide)
     guide_parents: list[str] = (
         cmds.listRelatives(guide, parent=True, path=True) or []
     )
@@ -262,13 +246,19 @@ def apply(
     cmds.matchTransform(controller_space, guide)
 
     # Controller
-    main_ctrl: str = create_controller.Cube().create(
-        "", base_name, "ctrl", 1.0, None, None, 0, controller_space
+    main_ctrl: str = dcc.curve.create_from_preset(
+        "cube",
+        name=f"{base_name}_ctrl",
+        parent=controller_space,
+        radius=1.0,
     )
 
     # Pivot
-    pivot_ctrl: str = create_controller.Locator().create(
-        "", f"{base_name}Pivot", "ctrl", 1.5, None, None, 0, main_ctrl
+    pivot_ctrl: str = dcc.curve.create_from_preset(
+        "locator",
+        name=f"{base_name}Pivot_ctrl",
+        parent=main_ctrl,
+        radius=1.5,
     )
     cmds.connectAttr(f"{pivot_ctrl}.translate", f"{main_ctrl}.rotatePivot")
     cmds.connectAttr(f"{pivot_ctrl}.translate", f"{main_ctrl}.scalePivot")
@@ -277,7 +267,7 @@ def apply(
     # Setup per target
     target_spaces: list[str] = []
     for target in targets:
-        target_base_name: str = extract_base_name(target)
+        target_base_name: str = dcc.node.extract_base_name(target)
         prefix: str = f"{base_name}{target_base_name}"
 
         target_space: str = cmds.createNode(
